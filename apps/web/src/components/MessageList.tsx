@@ -1,11 +1,17 @@
-import { useEffect, useRef } from "react";
+import { lazy, Suspense, useEffect, useRef, useState, type FormEvent } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import type { WorkspaceMemberDTO } from "@connect/shared-types";
+import type { PresenceStatus, WorkspaceMemberDTO, WorkspaceRole } from "@connect/shared-types";
 import type { ClientMessage } from "../lib/cache";
+
+const EmojiPicker = lazy(() => import("./EmojiPicker"));
 
 interface MessageListProps {
   messages: ClientMessage[];
   membersByUserId: Map<string, WorkspaceMemberDTO>;
+  presenceByUser: Record<string, PresenceStatus>;
+  currentUserId: string | null;
+  currentRole?: WorkspaceRole;
+  editingMessageId: string | null;
   isLoading: boolean;
   error: string | null;
   hasMore: boolean;
@@ -16,11 +22,20 @@ interface MessageListProps {
   onRetryMessage: (msg: ClientMessage) => void;
   onDismissFailed: (msg: ClientMessage) => void;
   onOpenThread: (messageId: string) => void;
+  onToggleReaction: (messageId: string, emoji: string) => void;
+  onStartEdit: (messageId: string) => void;
+  onCancelEdit: () => void;
+  onSaveEdit: (messageId: string, text: string) => Promise<void>;
+  onDeleteMessage: (messageId: string) => void;
 }
 
 export function MessageList({
   messages,
   membersByUserId,
+  presenceByUser,
+  currentUserId,
+  currentRole,
+  editingMessageId,
   isLoading,
   error,
   hasMore,
@@ -31,13 +46,21 @@ export function MessageList({
   onRetryMessage,
   onDismissFailed,
   onOpenThread,
+  onToggleReaction,
+  onStartEdit,
+  onCancelEdit,
+  onSaveEdit,
+  onDeleteMessage,
 }: MessageListProps) {
   const parentRef = useRef<HTMLDivElement>(null);
+  const [pickerForMessageId, setPickerForMessageId] = useState<string | null>(null);
+  const [editDraft, setEditDraft] = useState("");
+  const [savingEdit, setSavingEdit] = useState(false);
 
   const virtualizer = useVirtualizer({
     count: messages.length,
     getScrollElement: () => parentRef.current,
-    estimateSize: () => 78,
+    estimateSize: () => 84,
     overscan: 8,
   });
 
@@ -50,6 +73,21 @@ export function MessageList({
       }
     }
   }, [messages.length, virtualizer]);
+
+  useEffect(() => {
+    if (!editingMessageId) {
+      setEditDraft("");
+      return;
+    }
+    const target = messages.find((m) => m.id === editingMessageId);
+    if (target) {
+      setEditDraft(target.text);
+      const idx = messages.findIndex((m) => m.id === editingMessageId);
+      if (idx >= 0) {
+        virtualizer.scrollToIndex(idx, { align: "auto" });
+      }
+    }
+  }, [editingMessageId, messages, virtualizer]);
 
   if (isLoading) {
     return (
@@ -123,15 +161,40 @@ export function MessageList({
           const authorName =
             member?.user?.display_name ?? member?.user?.username ?? message.author_id;
           const initials = authorName.slice(0, 2).toUpperCase();
+          const presence = presenceByUser[message.author_id] ?? "offline";
           const isSending = message.client_status === "sending";
           const isFailed = message.client_status === "failed";
+          const isDeleted = Boolean(message.is_deleted);
+          const isOwn = message.author_id === currentUserId;
+          const canDelete =
+            !isSending &&
+            !isFailed &&
+            !isDeleted &&
+            (isOwn || currentRole === "owner" || currentRole === "admin");
+          const canEdit = !isSending && !isFailed && !isDeleted && isOwn;
+          const isEditing = editingMessageId === message.id;
+          const reactionEntries = Object.entries(message.reactions ?? {}).filter(
+            ([, count]) => count > 0
+          );
+
+          const handleEditSubmit = async (e: FormEvent) => {
+            e.preventDefault();
+            const trimmed = editDraft.trim();
+            if (!trimmed || savingEdit) return;
+            setSavingEdit(true);
+            try {
+              await onSaveEdit(message.id, trimmed);
+            } finally {
+              setSavingEdit(false);
+            }
+          };
 
           return (
             <article
               key={message.client_msg_id ?? message.id}
               data-index={virtualRow.index}
               ref={virtualizer.measureElement}
-              className={`message-row ${isSending ? "is-sending" : ""} ${isFailed ? "is-failed" : ""}`}
+              className={`message-row ${isSending ? "is-sending" : ""} ${isFailed ? "is-failed" : ""} ${isDeleted ? "is-deleted" : ""}`}
               style={{
                 position: "absolute",
                 top: 0,
@@ -140,9 +203,71 @@ export function MessageList({
                 transform: `translateY(${virtualRow.start}px)`,
               }}
             >
-              <div className="message-avatar" aria-hidden="true">
-                {initials}
+              {!isSending && !isFailed && !isDeleted && (
+                <div className="message-hover-toolbar" role="toolbar" aria-label="Message actions">
+                  <button
+                    type="button"
+                    className="toolbar-btn"
+                    onClick={() =>
+                      setPickerForMessageId(
+                        pickerForMessageId === message.id ? null : message.id
+                      )
+                    }
+                    title="Add reaction"
+                    aria-label="Add reaction"
+                  >
+                    😊+
+                  </button>
+                  <button
+                    type="button"
+                    className="toolbar-btn"
+                    onClick={() => onOpenThread(message.id)}
+                    title="Reply in thread"
+                    aria-label="Reply in thread"
+                  >
+                    💬
+                  </button>
+                  {canEdit && (
+                    <button
+                      type="button"
+                      className="toolbar-btn"
+                      onClick={() => onStartEdit(message.id)}
+                      title="Edit message"
+                      aria-label="Edit message"
+                    >
+                      ✎
+                    </button>
+                  )}
+                  {canDelete && (
+                    <button
+                      type="button"
+                      className="toolbar-btn danger"
+                      onClick={() => onDeleteMessage(message.id)}
+                      title="Delete message"
+                      aria-label="Delete message"
+                    >
+                      🗑
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {pickerForMessageId === message.id && (
+                <div className="emoji-picker-anchor">
+                  <Suspense fallback={<div className="emoji-picker-loading">Loading emojis…</div>}>
+                    <EmojiPicker
+                      onSelect={(emoji) => onToggleReaction(message.id, emoji)}
+                      onClose={() => setPickerForMessageId(null)}
+                    />
+                  </Suspense>
+                </div>
+              )}
+
+              <div className="message-avatar-wrap" aria-hidden="true">
+                <div className="message-avatar">{initials}</div>
+                <span className={`avatar-presence-dot status-${presence}`} />
               </div>
+
               <div className="message-content">
                 <div className="message-meta">
                   <span className="message-author">{authorName}</span>
@@ -153,22 +278,76 @@ export function MessageList({
                       minute: "2-digit",
                     })}
                   </span>
+                  {message.edited_at && !isDeleted && (
+                    <span className="edited-tag">(edited)</span>
+                  )}
                   {isSending && <span className="status-sending">Sending…</span>}
                   {isFailed && <span className="status-failed">Failed to send</span>}
                 </div>
 
-                <div className="message-body">{message.text}</div>
+                {isDeleted ? (
+                  <div className="message-deleted-body">This message was deleted.</div>
+                ) : isEditing ? (
+                  <form className="inline-edit-form" onSubmit={handleEditSubmit}>
+                    <input
+                      className="field-input inline-edit-input"
+                      value={editDraft}
+                      onChange={(e) => setEditDraft(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Escape") {
+                          e.preventDefault();
+                          onCancelEdit();
+                        }
+                      }}
+                      autoFocus
+                      aria-label="Edit message text"
+                    />
+                    <div className="inline-edit-actions">
+                      <button
+                        type="button"
+                        className="btn-secondary"
+                        onClick={onCancelEdit}
+                      >
+                        Cancel (Esc)
+                      </button>
+                      <button
+                        type="submit"
+                        className="btn-primary"
+                        disabled={!editDraft.trim() || savingEdit}
+                      >
+                        {savingEdit ? "Saving…" : "Save"}
+                      </button>
+                    </div>
+                  </form>
+                ) : (
+                  <div className="message-body">{message.text}</div>
+                )}
+
+                {reactionEntries.length > 0 && !isDeleted && (
+                  <div className="reactions-bar" role="group" aria-label="Reactions">
+                    {reactionEntries.map(([emoji, count]) => (
+                      <button
+                        key={`${emoji}-${count}`}
+                        type="button"
+                        className="reaction-pill pop-animate"
+                        onClick={() => onToggleReaction(message.id, emoji)}
+                        aria-label={`Toggle ${emoji} reaction (${count})`}
+                      >
+                        <span className="reaction-emoji">{emoji}</span>
+                        <span className="reaction-count">{count}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
 
                 <div className="message-actions-row">
-                  {!isSending && !isFailed && (
+                  {!isSending && !isFailed && !isDeleted && message.reply_count > 0 && (
                     <button
                       type="button"
                       className="thread-trigger"
                       onClick={() => onOpenThread(message.id)}
                     >
-                      {message.reply_count > 0
-                        ? `${message.reply_count} ${message.reply_count === 1 ? "reply" : "replies"}`
-                        : "Reply in thread"}
+                      {`${message.reply_count} ${message.reply_count === 1 ? "reply" : "replies"}`}
                     </button>
                   )}
 

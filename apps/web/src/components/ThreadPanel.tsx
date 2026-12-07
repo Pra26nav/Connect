@@ -1,6 +1,8 @@
-import { FormEvent, useState } from "react";
+import { FormEvent, lazy, Suspense, useState } from "react";
 import type { WorkspaceMemberDTO } from "@connect/shared-types";
 import type { ClientMessage } from "../lib/cache";
+
+const EmojiPicker = lazy(() => import("./EmojiPicker"));
 
 interface ThreadPanelProps {
   rootMessage: ClientMessage | undefined;
@@ -13,6 +15,7 @@ interface ThreadPanelProps {
   onSendReply: (text: string) => void;
   onRetryReply: (msg: ClientMessage) => void;
   onDismissFailed: (msg: ClientMessage) => void;
+  onToggleReaction: (messageId: string, emoji: string) => void;
 }
 
 export function ThreadPanel({
@@ -26,8 +29,10 @@ export function ThreadPanel({
   onSendReply,
   onRetryReply,
   onDismissFailed,
+  onToggleReaction,
 }: ThreadPanelProps) {
   const [replyDraft, setReplyDraft] = useState("");
+  const [pickerReplyId, setPickerReplyId] = useState<string | null>(null);
 
   const renderAuthor = (authorId: string) => {
     const member = membersByUserId.get(authorId);
@@ -106,6 +111,10 @@ export function ThreadPanel({
               const authorName = renderAuthor(reply.author_id);
               const isSending = reply.client_status === "sending";
               const isFailed = reply.client_status === "failed";
+              const isDeleted = Boolean(reply.is_deleted);
+              const reactionEntries = Object.entries(reply.reactions ?? {}).filter(
+                ([, count]) => count > 0
+              );
 
               return (
                 <div
@@ -120,8 +129,52 @@ export function ThreadPanel({
                       <span className="message-author">{authorName}</span>
                       {isSending && <span className="status-sending">Sending…</span>}
                       {isFailed && <span className="status-failed">Failed</span>}
+                      {!isSending && !isFailed && !isDeleted && (
+                        <button
+                          type="button"
+                          className="toolbar-btn"
+                          onClick={() =>
+                            setPickerReplyId(pickerReplyId === reply.id ? null : reply.id)
+                          }
+                          title="Add reaction"
+                          aria-label="Add reaction to reply"
+                        >
+                          😊+
+                        </button>
+                      )}
                     </div>
-                    <div className="message-body">{reply.text}</div>
+                    {pickerReplyId === reply.id && (
+                      <div className="emoji-picker-anchor">
+                        <Suspense fallback={<div className="emoji-picker-loading">Loading…</div>}>
+                          <EmojiPicker
+                            onSelect={(emoji) => onToggleReaction(reply.id, emoji)}
+                            onClose={() => setPickerReplyId(null)}
+                          />
+                        </Suspense>
+                      </div>
+                    )}
+                    <div className="message-body">
+                      {isDeleted ? (
+                        <span className="message-deleted-body">This message was deleted.</span>
+                      ) : (
+                        reply.text
+                      )}
+                    </div>
+                    {reactionEntries.length > 0 && !isDeleted && (
+                      <div className="reactions-bar">
+                        {reactionEntries.map(([emoji, count]) => (
+                          <button
+                            key={`${emoji}-${count}`}
+                            type="button"
+                            className="reaction-pill pop-animate"
+                            onClick={() => onToggleReaction(reply.id, emoji)}
+                          >
+                            <span className="reaction-emoji">{emoji}</span>
+                            <span className="reaction-count">{count}</span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
                     {isFailed && (
                       <div className="failed-actions">
                         <button

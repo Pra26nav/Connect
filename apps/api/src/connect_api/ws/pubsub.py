@@ -17,6 +17,10 @@ def room_key(workspace_id: str, channel_id: str) -> str:
     return f"ch:{workspace_id}:{channel_id}"
 
 
+def presence_room_key(workspace_id: str) -> str:
+    return f"presence_stream:{workspace_id}"
+
+
 @dataclass(eq=False)
 class ConnectionSession:
     connection_id: str
@@ -48,18 +52,26 @@ class PubSubRoomManager:
 
     @property
     def active_rooms(self) -> set[str]:
-        return set(self._rooms.keys())
+        return {r for r in self._rooms if r.startswith("ch:")}
 
     def room_size(self, workspace_id: str, channel_id: str) -> int:
         return len(self._rooms.get(room_key(workspace_id, channel_id), ()))
+
+    def has_user_session(self, workspace_id: str, user_id: str) -> bool:
+        sessions = self._rooms.get(presence_room_key(workspace_id), ())
+        return any(s.user_id == user_id for s in sessions)
+
+    async def subscribe_presence(self, session: ConnectionSession) -> str:
+        return await self._add_to_room(session, presence_room_key(session.workspace_id))
 
     async def subscribe(
         self, session: ConnectionSession, workspace_id: str, channel_id: str
     ) -> str:
         if session.workspace_id != workspace_id:
             raise ValueError("Cannot subscribe session across workspaces")
+        return await self._add_to_room(session, room_key(workspace_id, channel_id))
 
-        room = room_key(workspace_id, channel_id)
+    async def _add_to_room(self, session: ConnectionSession, room: str) -> str:
         async with self._lock:
             sessions = self._rooms.get(room)
             is_new_room = sessions is None
@@ -125,14 +137,17 @@ class PubSubRoomManager:
     async def publish(
         self, workspace_id: str, channel_id: str, event: dict[str, Any]
     ) -> None:
-        room = room_key(workspace_id, channel_id)
+        await self._publish_room(room_key(workspace_id, channel_id), event)
+
+    async def publish_presence(self, workspace_id: str, event: dict[str, Any]) -> None:
+        await self._publish_room(presence_room_key(workspace_id), event)
+
+    async def _publish_room(self, room: str, event: dict[str, Any]) -> None:
         payload_bytes = orjson.dumps(event)
         redis_client = self._redis_getter()
         if redis_client is not None:
             await redis_client.publish(room, payload_bytes)
             return
-
-        # Fallback only when Redis is absent
         await self._dispatch_local(room, payload_bytes.decode("utf-8"))
 
     async def _reader_loop(self) -> None:
@@ -167,9 +182,9 @@ class PubSubRoomManager:
             await self._dispatch_local(channel, text)
 
     async def _dispatch_local(self, room: str, payload_text: str) -> None:
-        # Defense-in-depth: verify expected workspace_id from ch:{workspace_id}:{channel_id}
+        # Defense-in-depth: verify expected workspace_id from room name
         parts = room.split(":", 2)
-        room_workspace_id = parts[1] if len(parts) == 3 else None
+        room_workspace_id = parts[1] if len(parts) >= 2 else None
 
         sessions = list(self._rooms.get(room, ()))
         for session in sessions:

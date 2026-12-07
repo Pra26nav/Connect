@@ -1,11 +1,12 @@
 import { useRef, useState, type KeyboardEvent } from "react";
-import type { ChannelDTO, WorkspaceMemberDTO } from "@connect/shared-types";
+import type { ChannelDTO, PresenceStatus, WorkspaceMemberDTO } from "@connect/shared-types";
 
 interface SidebarProps {
   workspaceName: string;
   workspaceRole?: string;
   channels: ChannelDTO[];
   members: WorkspaceMemberDTO[];
+  presenceByUser: Record<string, PresenceStatus>;
   activeChannelId: string | null;
   isLoading: boolean;
   error: string | null;
@@ -21,6 +22,7 @@ export function Sidebar({
   workspaceRole,
   channels,
   members,
+  presenceByUser,
   activeChannelId,
   isLoading,
   error,
@@ -186,15 +188,22 @@ export function Sidebar({
               )
             ) : (
               <div className="sidebar-dm-members">
-                {members.slice(0, 5).map((m) => (
-                  <div key={m.id} className="dm-member-row">
-                    <span className="presence-dot" aria-hidden="true" />
-                    <span className="dm-member-name">
-                      {m.user?.display_name ?? m.user?.username ?? m.user_id}
-                    </span>
-                    <span className="dm-member-role">{m.role}</span>
-                  </div>
-                ))}
+                {members.slice(0, 6).map((m) => {
+                  const status = presenceByUser[m.user_id] ?? "offline";
+                  return (
+                    <div key={m.id} className="dm-member-row">
+                      <span
+                        className={`presence-dot status-${status}`}
+                        title={`Status: ${status}`}
+                        aria-label={`Status: ${status}`}
+                      />
+                      <span className="dm-member-name">
+                        {m.user?.display_name ?? m.user?.username ?? m.user_id}
+                      </span>
+                      <span className="dm-member-role">{m.role}</span>
+                    </div>
+                  );
+                })}
               </div>
             )}
           </div>

@@ -138,10 +138,12 @@ class MessageOut(BaseModel):
     client_msg_id: str | None = None
     thread_root_id: str | None = None
     reply_count: int = 0
-    reactions: dict[str, list[str]] = Field(default_factory=dict)
+    reactions: dict[str, int] = Field(default_factory=dict)
     attachments: list[MessageAttachment] = Field(default_factory=list)
     schema_version: int = 1
     edited_at: datetime | None = None
+    deleted_at: datetime | None = None
+    is_deleted: bool = False
     created_at: datetime
 
 
@@ -160,6 +162,21 @@ class CursorPageOut(BaseModel):
     items: list[MessageOut]
     has_more: bool
     next_cursor: str | None = None
+
+
+class ToggleReactionIn(BaseModel):
+    emoji: str = Field(min_length=1, max_length=16)
+
+
+class ReactionToggleOut(BaseModel):
+    message_id: str
+    emoji: str
+    active: bool
+    reactions: dict[str, int]
+
+
+class PresenceOut(BaseModel):
+    statuses: dict[str, Literal["online", "away", "offline"]]
 
 
 class HealthOut(BaseModel):

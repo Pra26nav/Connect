@@ -139,10 +139,16 @@ export function applyConfirmedMessageToCache(
   };
 
   if (incoming.thread_root_id) {
+    let wasAlreadyConfirmed = false;
     queryClient.setQueryData<MessagePageCache>(
       threadQueryKey(workspaceSlug, incoming.channel_id, incoming.thread_root_id),
       (prev) => {
-        if (!prev) return prev;
+        if (!prev) {
+          return { items: [confirmed], has_more: false, next_cursor: null };
+        }
+        wasAlreadyConfirmed = prev.items.some(
+          (item) => item.id === confirmed.id && item.client_status !== "sending"
+        );
         return {
           ...prev,
           items: mergeChronologicalMessage(prev.items, confirmed),
@@ -150,7 +156,7 @@ export function applyConfirmedMessageToCache(
       }
     );
 
-    if (!options.replayed) {
+    if (!options.replayed && !wasAlreadyConfirmed) {
       queryClient.setQueryData<MessagePageCache>(
         messagesQueryKey(workspaceSlug, incoming.channel_id),
         (prev) => {
@@ -159,7 +165,7 @@ export function applyConfirmedMessageToCache(
             ...prev,
             items: prev.items.map((m) =>
               m.id === incoming.thread_root_id
-                ? { ...m, reply_count: Math.max(m.reply_count + 1, 1) }
+                ? { ...m, reply_count: m.reply_count + 1 }
                 : m
             ),
           };
@@ -231,5 +237,57 @@ export function prependOlderMessagesToCache(
         next_cursor: nextCursor ?? null,
       };
     }
+  );
+}
+
+function mapAcrossChannelAndThread(
+  queryClient: QueryClient,
+  workspaceSlug: string,
+  channelId: string,
+  updater: (msg: ClientMessage) => ClientMessage
+): void {
+  queryClient.setQueryData<MessagePageCache>(
+    messagesQueryKey(workspaceSlug, channelId),
+    (prev) => (prev ? { ...prev, items: prev.items.map(updater) } : prev)
+  );
+  queryClient.setQueriesData<MessagePageCache>(
+    { queryKey: ["thread", workspaceSlug, channelId] },
+    (prev) => (prev ? { ...prev, items: prev.items.map(updater) } : prev)
+  );
+}
+
+export function applyUpdatedMessageToCache(
+  queryClient: QueryClient,
+  workspaceSlug: string,
+  updated: MessageDTO
+): void {
+  mapAcrossChannelAndThread(queryClient, workspaceSlug, updated.channel_id, (m) =>
+    m.id === updated.id ? { ...updated, client_status: "sent" } : m
+  );
+}
+
+export function applySoftDeletedMessageToCache(
+  queryClient: QueryClient,
+  workspaceSlug: string,
+  channelId: string,
+  messageId: string,
+  deletedAt: string
+): void {
+  mapAcrossChannelAndThread(queryClient, workspaceSlug, channelId, (m) =>
+    m.id === messageId
+      ? { ...m, is_deleted: true, deleted_at: deletedAt, text: "" }
+      : m
+  );
+}
+
+export function applyReactionUpdatedToCache(
+  queryClient: QueryClient,
+  workspaceSlug: string,
+  channelId: string,
+  messageId: string,
+  reactions: Record<string, number>
+): void {
+  mapAcrossChannelAndThread(queryClient, workspaceSlug, channelId, (m) =>
+    m.id === messageId ? { ...m, reactions } : m
   );
 }

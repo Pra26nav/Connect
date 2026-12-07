@@ -1,10 +1,17 @@
 import { useEffect, useRef } from "react";
 import type { QueryClient } from "@tanstack/react-query";
 import type { ClientWSFrame, ServerWSFrame } from "@connect/shared-types";
-import { applyConfirmedMessageToCache } from "./cache";
+import {
+  applyConfirmedMessageToCache,
+  applyReactionUpdatedToCache,
+  applySoftDeletedMessageToCache,
+  applyUpdatedMessageToCache,
+} from "./cache";
 import { useAppStore, type WSStatus } from "../stores/appStore";
 
 const WS_BASE = import.meta.env.VITE_WS_URL ?? "ws://localhost:8000";
+const PRESENCE_HEARTBEAT_MS = 25_000;
+const TYPING_EXPIRY_MS = 5_000;
 
 interface SocketCallbacks {
   onStatusChange: (status: WSStatus) => void;
@@ -16,6 +23,7 @@ export class RealtimeSocketClient {
   private attempt = 0;
   private reconnectTimer: number | null = null;
   private pingTimer: number | null = null;
+  private presenceTimer: number | null = null;
   private manuallyClosed = false;
   private activeChannelIds = new Set<string>();
   private lastSeqByChannel = new Map<string, number>();
@@ -74,6 +82,20 @@ export class RealtimeSocketClient {
     return true;
   }
 
+  private sendPresenceHeartbeat(): void {
+    if (this.ws?.readyState !== WebSocket.OPEN) return;
+    const status =
+      typeof document !== "undefined" && document.visibilityState === "hidden"
+        ? "away"
+        : "online";
+    this.ws.send(
+      JSON.stringify({
+        type: "presence.heartbeat",
+        status,
+      } satisfies ClientWSFrame)
+    );
+  }
+
   private openSocket(): void {
     this.clearTimers();
     this.callbacks.onStatusChange(this.attempt > 0 ? "reconnecting" : "connecting");
@@ -94,6 +116,11 @@ export class RealtimeSocketClient {
         ws.send(JSON.stringify(subFrame));
       }
 
+      this.sendPresenceHeartbeat();
+      this.presenceTimer = window.setInterval(() => {
+        this.sendPresenceHeartbeat();
+      }, PRESENCE_HEARTBEAT_MS);
+
       this.pingTimer = window.setInterval(() => {
         if (ws.readyState === WebSocket.OPEN) {
           ws.send(
@@ -112,7 +139,6 @@ export class RealtimeSocketClient {
         if (frame.type === "message.created") {
           this.seedChannelLastSeq(frame.channel_id, frame.message.seq);
         } else if (frame.type === "channel.subscribed") {
-          // Only seed if we didn't already track an older last_seq before disconnect
           if (!this.lastSeqByChannel.has(frame.channel_id)) {
             this.lastSeqByChannel.set(frame.channel_id, frame.last_seq);
           }
@@ -141,7 +167,6 @@ export class RealtimeSocketClient {
 
   private scheduleReconnect(): void {
     const capMs = Math.min(30_000, 500 * 2 ** this.attempt);
-    // Equal jitter: [0.5 * cap, cap]
     const delayMs = Math.round(capMs * (0.5 + Math.random() * 0.5));
     this.attempt += 1;
     this.callbacks.onStatusChange("reconnecting");
@@ -162,6 +187,10 @@ export class RealtimeSocketClient {
       window.clearInterval(this.pingTimer);
       this.pingTimer = null;
     }
+    if (this.presenceTimer !== null) {
+      window.clearInterval(this.presenceTimer);
+      this.presenceTimer = null;
+    }
   }
 }
 
@@ -176,6 +205,7 @@ export function useRealtimeSync(
   }
 ): RealtimeSocketClient | null {
   const clientRef = useRef<RealtimeSocketClient | null>(null);
+  const typingExpiryRef = useRef<Map<string, number>>(new Map());
   const { accessToken, workspaceSlug, activeChannelId, currentUserId } = options;
 
   const latestRef = useRef(options);
@@ -183,6 +213,7 @@ export function useRealtimeSync(
 
   const setWsStatus = useAppStore((s) => s.setWsStatus);
   const setTypingUser = useAppStore((s) => s.setTypingUser);
+  const setPresence = useAppStore((s) => s.setPresence);
   const announce = useAppStore((s) => s.announce);
 
   useEffect(() => {
@@ -191,6 +222,17 @@ export function useRealtimeSync(
       clientRef.current = null;
       return;
     }
+
+    const expiryTimers = typingExpiryRef.current;
+
+    const clearTypingExpiry = (channelId: string, userId: string) => {
+      const k = `${channelId}:${userId}`;
+      const existing = expiryTimers.get(k);
+      if (existing !== undefined) {
+        window.clearTimeout(existing);
+        expiryTimers.delete(k);
+      }
+    };
 
     const client = new RealtimeSocketClient(accessToken, {
       onStatusChange: (status) => setWsStatus(status),
@@ -218,11 +260,38 @@ export function useRealtimeSync(
           if (frame.client_msg_id) {
             ctx.onAck?.(frame.client_msg_id, true);
           }
+        } else if (frame.type === "message.updated") {
+          applyUpdatedMessageToCache(queryClient, ctx.workspaceSlug, frame.message);
+        } else if (frame.type === "message.deleted") {
+          applySoftDeletedMessageToCache(
+            queryClient,
+            ctx.workspaceSlug,
+            frame.channel_id,
+            frame.message_id,
+            frame.deleted_at
+          );
+        } else if (frame.type === "reaction.updated") {
+          applyReactionUpdatedToCache(
+            queryClient,
+            ctx.workspaceSlug,
+            frame.channel_id,
+            frame.message_id,
+            frame.reactions
+          );
+        } else if (frame.type === "presence.update") {
+          setPresence(frame.user_id, frame.status);
         } else if (frame.type === "typing.start") {
           if (frame.user_id !== ctx.currentUserId) {
             setTypingUser(frame.channel_id, frame.user_id, true);
+            clearTypingExpiry(frame.channel_id, frame.user_id);
+            const t = window.setTimeout(() => {
+              expiryTimers.delete(`${frame.channel_id}:${frame.user_id}`);
+              setTypingUser(frame.channel_id, frame.user_id, false);
+            }, TYPING_EXPIRY_MS);
+            expiryTimers.set(`${frame.channel_id}:${frame.user_id}`, t);
           }
         } else if (frame.type === "typing.stop") {
+          clearTypingExpiry(frame.channel_id, frame.user_id);
           setTypingUser(frame.channel_id, frame.user_id, false);
         }
       },
@@ -231,13 +300,24 @@ export function useRealtimeSync(
     clientRef.current = client;
     client.connect();
 
+    const handleVisibilityChange = () => {
+      const status = document.visibilityState === "hidden" ? "away" : "online";
+      client.sendFrame({ type: "presence.heartbeat", status });
+    };
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+
     return () => {
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+      for (const timer of expiryTimers.values()) {
+        window.clearTimeout(timer);
+      }
+      expiryTimers.clear();
       client.disconnect();
       if (clientRef.current === client) {
         clientRef.current = null;
       }
     };
-  }, [accessToken, workspaceSlug, queryClient, setWsStatus, setTypingUser, announce]);
+  }, [accessToken, workspaceSlug, queryClient, setWsStatus, setTypingUser, setPresence, announce]);
 
   useEffect(() => {
     const client = clientRef.current;

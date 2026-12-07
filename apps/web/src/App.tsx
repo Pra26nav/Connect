@@ -1,8 +1,19 @@
-import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  FormEvent,
+  KeyboardEvent,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ChannelType, WorkspaceMemberDTO, WorkspaceRole } from "@connect/shared-types";
 import { apiClient, ApiError } from "./lib/api";
 import {
+  applyReactionUpdatedToCache,
+  applySoftDeletedMessageToCache,
+  applyUpdatedMessageToCache,
   channelsQueryKey,
   messagesQueryKey,
   prependOlderMessagesToCache,
@@ -38,6 +49,8 @@ export function App() {
     mobileTab,
     wsStatus,
     typingByChannel,
+    presenceByUser,
+    editingMessageId,
     liveAnnouncement,
     alertAnnouncement,
     theme,
@@ -45,6 +58,8 @@ export function App() {
     clearSession,
     setActiveChannelId,
     setActiveThreadRootId,
+    setPresenceBulk,
+    setEditingMessageId,
     toggleSidebar,
     setMobileDrawerOpen,
     setMobileTab,
@@ -60,6 +75,7 @@ export function App() {
 
   const pendingAckTimers = useRef<Map<string, number>>(new Map());
   const typingTimeoutRef = useRef<number | null>(null);
+  const lastTypingSentAtRef = useRef<number>(0);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -116,6 +132,14 @@ export function App() {
     queryFn: () => apiClient.listMembers(workspaceSlug!, accessToken!),
     enabled: Boolean(workspaceSlug && accessToken),
   });
+
+  useEffect(() => {
+    if (!workspaceSlug || !accessToken) return;
+    apiClient
+      .getPresence(workspaceSlug, accessToken)
+      .then((res) => setPresenceBulk(res.statuses))
+      .catch(() => {});
+  }, [workspaceSlug, accessToken, setPresenceBulk]);
 
   useEffect(() => {
     if (!activeChannelId && channelsQuery.data?.length) {
@@ -354,13 +378,94 @@ export function App() {
   const handleDraftChange = (val: string) => {
     setDraft(val);
     if (!activeChannelId || !socketClient) return;
-    socketClient.sendFrame({ type: "typing.start", channel_id: activeChannelId });
+
+    const now = Date.now();
+    if (val.trim() && now - lastTypingSentAtRef.current >= 3000) {
+      lastTypingSentAtRef.current = now;
+      socketClient.sendFrame({ type: "typing.start", channel_id: activeChannelId });
+    }
+
     if (typingTimeoutRef.current !== null) {
       window.clearTimeout(typingTimeoutRef.current);
     }
     typingTimeoutRef.current = window.setTimeout(() => {
+      lastTypingSentAtRef.current = 0;
       socketClient.sendFrame({ type: "typing.stop", channel_id: activeChannelId });
-    }, 2000);
+    }, 3000);
+  };
+
+  const handleComposerKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === "ArrowUp" && draft === "" && currentUser) {
+      const items = messagesQuery.data?.items ?? [];
+      for (let i = items.length - 1; i >= 0; i -= 1) {
+        const msg = items[i];
+        if (
+          msg.author_id === currentUser.id &&
+          !msg.is_deleted &&
+          msg.client_status !== "sending" &&
+          msg.client_status !== "failed"
+        ) {
+          e.preventDefault();
+          setEditingMessageId(msg.id);
+          return;
+        }
+      }
+    }
+  };
+
+  const handleToggleReaction = async (messageId: string, emoji: string) => {
+    if (!workspaceSlug || !accessToken || !activeChannelId) return;
+    try {
+      const res = await apiClient.toggleReaction(
+        workspaceSlug,
+        accessToken,
+        activeChannelId,
+        messageId,
+        emoji
+      );
+      applyReactionUpdatedToCache(
+        queryClient,
+        workspaceSlug,
+        activeChannelId,
+        messageId,
+        res.reactions
+      );
+    } catch (err) {
+      announceAlert(err instanceof Error ? err.message : "Reaction failed");
+    }
+  };
+
+  const handleSaveEdit = async (messageId: string, text: string) => {
+    if (!workspaceSlug || !accessToken || !activeChannelId) return;
+    try {
+      const updated = await apiClient.updateMessage(
+        workspaceSlug,
+        accessToken,
+        activeChannelId,
+        messageId,
+        text
+      );
+      applyUpdatedMessageToCache(queryClient, workspaceSlug, updated);
+      setEditingMessageId(null);
+    } catch (err) {
+      announceAlert(err instanceof Error ? err.message : "Failed to save edit");
+    }
+  };
+
+  const handleDeleteMessage = async (messageId: string) => {
+    if (!workspaceSlug || !accessToken || !activeChannelId) return;
+    try {
+      await apiClient.deleteMessage(workspaceSlug, accessToken, activeChannelId, messageId);
+      applySoftDeletedMessageToCache(
+        queryClient,
+        workspaceSlug,
+        activeChannelId,
+        messageId,
+        new Date().toISOString()
+      );
+    } catch (err) {
+      announceAlert(err instanceof Error ? err.message : "Failed to delete message");
+    }
   };
 
   const handleLoadOlder = async () => {
@@ -521,6 +626,7 @@ export function App() {
           workspaceRole={currentMembership?.role}
           channels={channelsQuery.data ?? []}
           members={membersQuery.data ?? []}
+          presenceByUser={presenceByUser}
           activeChannelId={activeChannelId}
           isLoading={channelsQuery.isLoading}
           error={channelsQuery.error instanceof Error ? channelsQuery.error.message : null}
@@ -605,6 +711,10 @@ export function App() {
         <MessageList
           messages={messagesQuery.data?.items ?? []}
           membersByUserId={membersByUserId}
+          presenceByUser={presenceByUser}
+          currentUserId={currentUser.id}
+          currentRole={currentMembership?.role}
+          editingMessageId={editingMessageId}
           isLoading={messagesQuery.isLoading}
           error={messagesQuery.error instanceof Error ? messagesQuery.error.message : null}
           hasMore={Boolean(messagesQuery.data?.has_more)}
@@ -623,6 +733,11 @@ export function App() {
             }
           }}
           onOpenThread={(messageId) => setActiveThreadRootId(messageId)}
+          onToggleReaction={(messageId, emoji) => void handleToggleReaction(messageId, emoji)}
+          onStartEdit={(messageId) => setEditingMessageId(messageId)}
+          onCancelEdit={() => setEditingMessageId(null)}
+          onSaveEdit={handleSaveEdit}
+          onDeleteMessage={(messageId) => void handleDeleteMessage(messageId)}
         />
 
         <div className="typing-indicator" aria-live="polite">
@@ -638,6 +753,7 @@ export function App() {
               }
               value={draft}
               onChange={(e) => handleDraftChange(e.target.value)}
+              onKeyDown={handleComposerKeyDown}
               disabled={!activeChannelId}
               aria-label={activeChannel ? `Message ${activeChannel.name}` : "Message composer"}
             />
@@ -684,6 +800,7 @@ export function App() {
               );
             }
           }}
+          onToggleReaction={(messageId, emoji) => void handleToggleReaction(messageId, emoji)}
         />
       )}
 

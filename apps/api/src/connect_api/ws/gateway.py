@@ -1,3 +1,4 @@
+import time
 from datetime import UTC, datetime
 from uuid import uuid4
 
@@ -13,12 +14,75 @@ from connect_api.security import Permission, decode_access_token, has_permission
 from connect_api.ws.messages import get_missed_messages, send_channel_message
 from connect_api.ws.pubsub import ConnectionSession, PubSubRoomManager, room_key
 
+PRESENCE_TTL_SECONDS = 45
+TYPING_THROTTLE_SECONDS = 3
+VALID_PRESENCE_STATUSES = frozenset({"online", "away", "offline"})
+
 ws_router = APIRouter()
 room_manager = PubSubRoomManager(redis_getter=lambda: clients.redis_client)
 
 membership_repo = TenantScopedRepository(Membership)
 channel_repo = TenantScopedRepository(Channel)
 channel_member_repo = TenantScopedRepository(ChannelMember)
+
+# Fallback throttle map only when Redis is absent
+_local_typing_throttle: dict[tuple[str, str, str], float] = {}
+
+
+def presence_redis_key(workspace_id: str, user_id: str) -> str:
+    return f"presence:{workspace_id}:{user_id}"
+
+
+def typing_throttle_key(workspace_id: str, channel_id: str, user_id: str) -> str:
+    return f"typing_throttle:{workspace_id}:{channel_id}:{user_id}"
+
+
+async def _set_presence(workspace_id: str, user_id: str, status: str) -> None:
+    if status not in VALID_PRESENCE_STATUSES:
+        return
+    redis_client = clients.redis_client
+    if redis_client is not None:
+        await redis_client.set(
+            presence_redis_key(workspace_id, user_id),
+            status,
+            ex=PRESENCE_TTL_SECONDS,
+        )
+    await room_manager.publish_presence(
+        workspace_id,
+        {
+            "type": "presence.update",
+            "workspace_id": workspace_id,
+            "user_id": user_id,
+            "status": status,
+        },
+    )
+
+
+async def _allow_typing_broadcast(workspace_id: str, channel_id: str, user_id: str) -> bool:
+    redis_client = clients.redis_client
+    if redis_client is not None:
+        acquired = await redis_client.set(
+            typing_throttle_key(workspace_id, channel_id, user_id),
+            "1",
+            ex=TYPING_THROTTLE_SECONDS,
+            nx=True,
+        )
+        return bool(acquired)
+
+    now = time.monotonic()
+    key = (workspace_id, channel_id, user_id)
+    last = _local_typing_throttle.get(key, 0.0)
+    if now - last < TYPING_THROTTLE_SECONDS:
+        return False
+    _local_typing_throttle[key] = now
+    return True
+
+
+async def _clear_typing_throttle(workspace_id: str, channel_id: str, user_id: str) -> None:
+    redis_client = clients.redis_client
+    if redis_client is not None:
+        await redis_client.delete(typing_throttle_key(workspace_id, channel_id, user_id))
+    _local_typing_throttle.pop((workspace_id, channel_id, user_id), None)
 
 
 def _extract_ws_token(websocket: WebSocket) -> str | None:
@@ -131,6 +195,9 @@ async def websocket_gateway(websocket: WebSocket) -> None:
         return
 
     await websocket.accept()
+    await room_manager.subscribe_presence(session)
+    await _set_presence(session.workspace_id, session.user_id, "online")
+
     await session.send_json(
         {
             "type": "ws.ready",
@@ -170,12 +237,19 @@ async def websocket_gateway(websocket: WebSocket) -> None:
             frame_type = frame.get("type")
 
             if frame_type == "ws.ping":
+                await _set_presence(session.workspace_id, session.user_id, "online")
                 await session.send_json(
                     {
                         "type": "ws.pong",
                         "timestamp": datetime.now(UTC).isoformat(),
                     }
                 )
+
+            elif frame_type in {"presence.heartbeat", "presence.update"}:
+                raw_status = frame.get("status", "online")
+                status_val = raw_status if raw_status in VALID_PRESENCE_STATUSES else "online"
+                await _set_presence(session.workspace_id, session.user_id, status_val)
+
             elif frame_type == "channel.subscribe":
                 channel_id = frame.get("channel_id")
                 if not isinstance(channel_id, str) or not channel_id:
@@ -320,15 +394,27 @@ async def websocket_gateway(websocket: WebSocket) -> None:
                     )
                     continue
 
-                out, deduplicated = await send_channel_message(
-                    workspace_id=session.workspace_id,
-                    channel_id=channel_id,
-                    author_id=session.user_id,
-                    text=text,
-                    room_manager=room_manager,
-                    client_msg_id=client_msg_id,
-                    thread_root_id=thread_root_id if isinstance(thread_root_id, str) else None,
-                )
+                try:
+                    out, deduplicated = await send_channel_message(
+                        workspace_id=session.workspace_id,
+                        channel_id=channel_id,
+                        author_id=session.user_id,
+                        text=text,
+                        room_manager=room_manager,
+                        client_msg_id=client_msg_id,
+                        thread_root_id=thread_root_id if isinstance(thread_root_id, str) else None,
+                    )
+                except LookupError as exc:
+                    await session.send_json(
+                        {
+                            "type": "ws.error",
+                            "code": "NOT_FOUND",
+                            "message": str(exc),
+                            "channel_id": channel_id,
+                        }
+                    )
+                    continue
+
                 await session.send_json(
                     {
                         "type": "message.ack",
@@ -338,16 +424,39 @@ async def websocket_gateway(websocket: WebSocket) -> None:
                     }
                 )
 
-            elif frame_type in {"typing.start", "typing.stop"}:
+            elif frame_type == "typing.start":
                 channel_id = frame.get("channel_id")
-                if isinstance(channel_id, str) and room_key(
-                    session.workspace_id, channel_id
-                ) in session.rooms:
+                if isinstance(channel_id, str) and (
+                    room_key(session.workspace_id, channel_id) in session.rooms
+                ):
+                    allowed = await _allow_typing_broadcast(
+                        session.workspace_id, channel_id, session.user_id
+                    )
+                    if allowed:
+                        await room_manager.publish(
+                            session.workspace_id,
+                            channel_id,
+                            {
+                                "type": "typing.start",
+                                "workspace_id": session.workspace_id,
+                                "channel_id": channel_id,
+                                "user_id": session.user_id,
+                            },
+                        )
+
+            elif frame_type == "typing.stop":
+                channel_id = frame.get("channel_id")
+                if isinstance(channel_id, str) and (
+                    room_key(session.workspace_id, channel_id) in session.rooms
+                ):
+                    await _clear_typing_throttle(
+                        session.workspace_id, channel_id, session.user_id
+                    )
                     await room_manager.publish(
                         session.workspace_id,
                         channel_id,
                         {
-                            "type": frame_type,
+                            "type": "typing.stop",
                             "workspace_id": session.workspace_id,
                             "channel_id": channel_id,
                             "user_id": session.user_id,
@@ -366,3 +475,5 @@ async def websocket_gateway(websocket: WebSocket) -> None:
         pass
     finally:
         await room_manager.disconnect(session)
+        if not room_manager.has_user_session(session.workspace_id, session.user_id):
+            await _set_presence(session.workspace_id, session.user_id, "offline")

@@ -13,6 +13,13 @@ from mongomock_motor import AsyncMongoMockClient
 from starlette.websockets import WebSocketDisconnect
 
 
+def _recv_non_presence(ws: Any) -> dict[str, Any]:
+    while True:
+        frame = ws.receive_json()
+        if frame.get("type") != "presence.update":
+            return frame
+
+
 class _CompatMockClient(AsyncMongoMockClient):
     def __getitem__(self, name: str) -> Any:
         database = super().__getitem__(name)
@@ -183,19 +190,19 @@ def test_ws_dynamic_pubsub_idempotency_and_catchup_replay(ws_client: TestClient)
                     "text": "First realtime message",
                 }
             )
-            ack1 = ws1.receive_json()
+            ack1 = _recv_non_presence(ws1)
             if ack1["type"] == "message.created":
                 ev1 = ack1
-                ack1 = ws1.receive_json()
+                ack1 = _recv_non_presence(ws1)
             else:
-                ev1 = ws1.receive_json()
+                ev1 = _recv_non_presence(ws1)
             assert ack1["type"] == "message.ack"
             assert ack1["deduplicated"] is False
             assert ack1["message"]["seq"] == 1
             assert ev1["type"] == "message.created"
             assert ev1["message"]["client_msg_id"] == "cli-msg-001"
 
-            ev2 = ws2.receive_json()
+            ev2 = _recv_non_presence(ws2)
             assert ev2["type"] == "message.created"
             assert ev2["message"]["id"] == ack1["message"]["id"]
             assert ev2["message"]["seq"] == 1
@@ -209,7 +216,7 @@ def test_ws_dynamic_pubsub_idempotency_and_catchup_replay(ws_client: TestClient)
                     "text": "First realtime message",
                 }
             )
-            dup_ack = ws1.receive_json()
+            dup_ack = _recv_non_presence(ws1)
             assert dup_ack["type"] == "message.ack"
             assert dup_ack["deduplicated"] is True
             assert dup_ack["message"]["id"] == ack1["message"]["id"]
@@ -225,11 +232,11 @@ def test_ws_dynamic_pubsub_idempotency_and_catchup_replay(ws_client: TestClient)
                         "text": f"Message {idx}",
                     }
                 )
-                first = ws1.receive_json()
-                second = ws1.receive_json()
+                first = _recv_non_presence(ws1)
+                second = _recv_non_presence(ws1)
                 ack = first if first["type"] == "message.ack" else second
                 assert ack["message"]["seq"] == idx
-                assert ws2.receive_json()["message"]["seq"] == idx
+                assert _recv_non_presence(ws2)["message"]["seq"] == idx
 
         # ws2 disconnected, ws1 still connected -> room remains subscribed
         assert room_manager.room_size(ws1_id, ch1_id) == 1
@@ -289,14 +296,14 @@ def test_ws_tenant_isolation_blocks_cross_workspace_subscribe_and_events(
 
         # User A subscribes to Workspace 1 channel; User B subscribes to Workspace 2 channel
         ws_a.send_json({"type": "channel.subscribe", "channel_id": ch1_id})
-        assert ws_a.receive_json()["type"] == "channel.subscribed"
+        assert _recv_non_presence(ws_a)["type"] == "channel.subscribed"
 
         ws_b.send_json({"type": "channel.subscribe", "channel_id": ch2_id})
-        assert ws_b.receive_json()["type"] == "channel.subscribed"
+        assert _recv_non_presence(ws_b)["type"] == "channel.subscribed"
 
         # 1. User A cannot subscribe to Workspace 2's channel
         ws_a.send_json({"type": "channel.subscribe", "channel_id": ch2_id})
-        err_sub = ws_a.receive_json()
+        err_sub = _recv_non_presence(ws_a)
         assert err_sub["type"] == "ws.error"
         assert err_sub["code"] == "CHANNEL_NOT_FOUND"
         assert room_manager.room_size(ws2_id, ch2_id) == 1
@@ -309,13 +316,13 @@ def test_ws_tenant_isolation_blocks_cross_workspace_subscribe_and_events(
                 "channel_id": ch2_id,
             }
         )
-        err_forge = ws_a.receive_json()
+        err_forge = _recv_non_presence(ws_a)
         assert err_forge["type"] == "ws.error"
         assert err_forge["code"] == "TENANT_MISMATCH"
 
         # 3. User A cannot catch up or send messages into Workspace 2's channel
         ws_a.send_json({"type": "channel.catchup", "channel_id": ch2_id, "last_seq": 0})
-        err_catchup = ws_a.receive_json()
+        err_catchup = _recv_non_presence(ws_a)
         assert err_catchup["type"] == "ws.error"
         assert err_catchup["code"] == "CHANNEL_NOT_FOUND"
 
@@ -327,7 +334,7 @@ def test_ws_tenant_isolation_blocks_cross_workspace_subscribe_and_events(
                 "text": "Should never reach Globex",
             }
         )
-        err_send = ws_a.receive_json()
+        err_send = _recv_non_presence(ws_a)
         assert err_send["type"] == "ws.error"
         assert err_send["code"] == "CHANNEL_NOT_FOUND"
 
@@ -340,14 +347,14 @@ def test_ws_tenant_isolation_blocks_cross_workspace_subscribe_and_events(
                 "text": "Confidential Globex update",
             }
         )
-        b_first = ws_b.receive_json()
-        b_second = ws_b.receive_json()
+        b_first = _recv_non_presence(ws_b)
+        b_second = _recv_non_presence(ws_b)
         b_frames = {b_first["type"]: b_first, b_second["type"]: b_second}
         assert "message.ack" in b_frames
         assert "message.created" in b_frames
         assert b_frames["message.created"]["message"]["text"] == "Confidential Globex update"
 
-        # Ping barrier on ws_a: next frame on ws_a MUST be ws.pong, proving no ch2 event leaked
+        # Ping barrier on ws_a: next non-presence frame MUST be ws.pong, proving no ch2 event leaked
         ws_a.send_json({"type": "ws.ping"})
-        pong = ws_a.receive_json()
+        pong = _recv_non_presence(ws_a)
         assert pong["type"] == "ws.pong"

@@ -10,6 +10,8 @@ import type {
   LoginRequest,
   MeResponse,
   MessageDTO,
+  PresenceResponse,
+  ReactionToggleResponse,
   RegisterRequest,
   WorkspaceDTO,
   WorkspaceMemberDTO,
@@ -158,6 +160,50 @@ export const apiClient = {
       accessToken,
       init: { method: "POST", body: JSON.stringify(payload) },
     }),
+
+  updateMessage: (
+    workspaceSlug: string,
+    accessToken: string,
+    channelId: string,
+    messageId: string,
+    text: string
+  ) =>
+    request<MessageDTO>(`/api/v1/channels/${channelId}/messages/${messageId}`, {
+      workspaceSlug,
+      accessToken,
+      init: { method: "PATCH", body: JSON.stringify({ text }) },
+    }),
+
+  deleteMessage: (
+    workspaceSlug: string,
+    accessToken: string,
+    channelId: string,
+    messageId: string
+  ) =>
+    request<void>(`/api/v1/channels/${channelId}/messages/${messageId}`, {
+      workspaceSlug,
+      accessToken,
+      init: { method: "DELETE" },
+    }),
+
+  toggleReaction: (
+    workspaceSlug: string,
+    accessToken: string,
+    channelId: string,
+    messageId: string,
+    emoji: string
+  ) =>
+    request<ReactionToggleResponse>(
+      `/api/v1/channels/${channelId}/messages/${messageId}/reactions`,
+      {
+        workspaceSlug,
+        accessToken,
+        init: { method: "POST", body: JSON.stringify({ emoji }) },
+      }
+    ),
+
+  getPresence: (workspaceSlug: string, accessToken: string) =>
+    request<PresenceResponse>("/api/v1/presence", { workspaceSlug, accessToken }),
 
   createInvite: (workspaceSlug: string, accessToken: string, payload: CreateInviteRequest) =>
     request<InviteDTO>("/api/v1/invites", {

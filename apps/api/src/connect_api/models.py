@@ -139,10 +139,12 @@ class Message(TenantDocument):
     client_msg_id: str | None = None
     thread_root_id: str | None = None
     reply_count: int = 0
-    reactions: dict[str, list[str]] = Field(default_factory=dict)
+    reactions: dict[str, int] = Field(default_factory=dict)
     attachments: list[MessageAttachment] = Field(default_factory=list)
     schema_version: int = 1
     edited_at: datetime | None = None
+    deleted_at: datetime | None = None
+    is_deleted: bool = False
     created_at: datetime = Field(default_factory=utc_now)
 
     class Settings:
@@ -178,6 +180,33 @@ class Message(TenantDocument):
         ]
 
 
+class Reaction(TenantDocument):
+    channel_id: str
+    message_id: str
+    user_id: str
+    emoji: str
+    created_at: datetime = Field(default_factory=utc_now)
+
+    class Settings:
+        name = "reactions"
+        indexes = [
+            IndexModel(
+                [
+                    ("workspace_id", ASCENDING),
+                    ("message_id", ASCENDING),
+                    ("user_id", ASCENDING),
+                    ("emoji", ASCENDING),
+                ],
+                unique=True,
+                name="uniq_workspace_message_user_emoji",
+            ),
+            IndexModel(
+                [("workspace_id", ASCENDING), ("channel_id", ASCENDING), ("user_id", ASCENDING)],
+                name="idx_workspace_channel_user_reactions",
+            ),
+        ]
+
+
 class WorkspaceInvite(TenantDocument):
     code: str
     role: WorkspaceRole = "member"
@@ -206,5 +235,6 @@ ALL_DOCUMENTS: list[type[Document]] = [
     Channel,
     ChannelMember,
     Message,
+    Reaction,
     WorkspaceInvite,
 ]

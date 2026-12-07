@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import type { UserDTO, WorkspaceMemberDTO } from "@connect/shared-types";
+import type { PresenceStatus, UserDTO, WorkspaceMemberDTO } from "@connect/shared-types";
 
 export type ThemeMode = "system" | "light" | "dark";
 export type WSStatus = "connecting" | "connected" | "reconnecting" | "disconnected";
@@ -33,6 +33,8 @@ interface AppState {
   mobileTab: MobileTab;
   wsStatus: WSStatus;
   typingByChannel: Record<string, string[]>;
+  presenceByUser: Record<string, PresenceStatus>;
+  editingMessageId: string | null;
   liveAnnouncement: string;
   alertAnnouncement: string;
   theme: ThemeMode;
@@ -54,6 +56,9 @@ interface AppState {
   setMobileTab: (tab: MobileTab) => void;
   setWsStatus: (status: WSStatus) => void;
   setTypingUser: (channelId: string, userId: string, typing: boolean) => void;
+  setPresence: (userId: string, status: PresenceStatus) => void;
+  setPresenceBulk: (statuses: Record<string, PresenceStatus>) => void;
+  setEditingMessageId: (id: string | null) => void;
   announce: (message: string) => void;
   announceAlert: (message: string) => void;
   setTheme: (theme: ThemeMode) => void;
@@ -73,6 +78,8 @@ export const useAppStore = create<AppState>((set) => ({
   mobileTab: "messages",
   wsStatus: "disconnected",
   typingByChannel: {},
+  presenceByUser: {},
+  editingMessageId: null,
   liveAnnouncement: "",
   alertAnnouncement: "",
   theme: readInitialTheme(),
@@ -101,6 +108,8 @@ export const useAppStore = create<AppState>((set) => ({
       activeThreadRootId: null,
       wsStatus: "disconnected",
       typingByChannel: {},
+      presenceByUser: {},
+      editingMessageId: null,
     }),
 
   setWorkspaceSlug: (workspaceSlug) => {
@@ -121,6 +130,7 @@ export const useAppStore = create<AppState>((set) => ({
     set({
       activeChannelId,
       activeThreadRootId: null,
+      editingMessageId: null,
       isMobileDrawerOpen: false,
       mobileTab: "messages",
     }),
@@ -151,6 +161,18 @@ export const useAppStore = create<AppState>((set) => ({
         },
       };
     }),
+
+  setPresence: (userId, status) =>
+    set((state) => ({
+      presenceByUser: {
+        ...state.presenceByUser,
+        [userId]: status,
+      },
+    })),
+
+  setPresenceBulk: (statuses) => set({ presenceByUser: statuses }),
+
+  setEditingMessageId: (editingMessageId) => set({ editingMessageId }),
 
   announce: (liveAnnouncement) => set({ liveAnnouncement }),
   announceAlert: (alertAnnouncement) => set({ alertAnnouncement }),

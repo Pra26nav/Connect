@@ -12,16 +12,19 @@ from connect_api.models import (
     LastMessageSummary,
     Message,
     MessageAttachment,
+    Reaction,
 )
-from connect_api.schemas import MessageOut
+from connect_api.schemas import MessageOut, ReactionToggleOut
 from connect_api.ws.pubsub import PubSubRoomManager
 
 channel_repo = TenantScopedRepository(Channel)
 channel_member_repo = TenantScopedRepository(ChannelMember)
 message_repo = TenantScopedRepository(Message)
+reaction_repo = TenantScopedRepository(Reaction)
 
 
 def message_to_out(msg: Message) -> MessageOut:
+    cleaned_reactions = {k: v for k, v in msg.reactions.items() if v > 0}
     return MessageOut(
         id=str(msg.id),
         workspace_id=msg.workspace_id,
@@ -32,10 +35,12 @@ def message_to_out(msg: Message) -> MessageOut:
         client_msg_id=msg.client_msg_id,
         thread_root_id=msg.thread_root_id,
         reply_count=msg.reply_count,
-        reactions=msg.reactions,
+        reactions=cleaned_reactions,
         attachments=msg.attachments,
         schema_version=msg.schema_version,
         edited_at=msg.edited_at,
+        deleted_at=msg.deleted_at,
+        is_deleted=msg.is_deleted,
         created_at=msg.created_at,
     )
 
@@ -59,6 +64,14 @@ async def send_channel_message(
         )
         if existing is not None:
             return message_to_out(existing), True
+
+    if thread_root_id:
+        root_msg = await message_repo.find_one(
+            workspace_id,
+            {"_id": PydanticObjectId(thread_root_id), "channel_id": channel_id},
+        )
+        if root_msg is None:
+            raise LookupError("Thread root message not found")
 
     channel_collection = Channel.get_pymongo_collection()
     updated_raw = await channel_collection.find_one_and_update(
@@ -135,6 +148,105 @@ async def send_channel_message(
         )
 
     return out, False
+
+
+async def toggle_message_reaction(
+    *,
+    workspace_id: str,
+    channel_id: str,
+    message_id: str,
+    user_id: str,
+    emoji: str,
+    room_manager: PubSubRoomManager,
+) -> ReactionToggleOut:
+    """Toggle reaction in reactions collection and maintain O(1) counts on Message."""
+    clean_emoji = emoji.strip()
+    if not clean_emoji or "." in clean_emoji or "$" in clean_emoji or len(clean_emoji) > 16:
+        raise ValueError("Invalid emoji reaction")
+
+    msg = await message_repo.find_one(
+        workspace_id,
+        {"_id": PydanticObjectId(message_id), "channel_id": channel_id},
+    )
+    if msg is None or msg.is_deleted:
+        raise LookupError("Message not found")
+
+    existing = await reaction_repo.find_one(
+        workspace_id,
+        {"message_id": message_id, "user_id": user_id, "emoji": clean_emoji},
+    )
+
+    msg_collection = Message.get_pymongo_collection()
+    if existing is None:
+        try:
+            await reaction_repo.insert(
+                workspace_id,
+                Reaction(
+                    workspace_id=workspace_id,
+                    channel_id=channel_id,
+                    message_id=message_id,
+                    user_id=user_id,
+                    emoji=clean_emoji,
+                ),
+            )
+            active = True
+            updated_raw = await msg_collection.find_one_and_update(
+                {"_id": PydanticObjectId(message_id), "workspace_id": workspace_id},
+                {"$inc": {f"reactions.{clean_emoji}": 1}},
+                return_document=ReturnDocument.AFTER,
+            )
+        except DuplicateKeyError:
+            active = True
+            updated_raw = await msg_collection.find_one(
+                {"_id": PydanticObjectId(message_id), "workspace_id": workspace_id}
+            )
+    else:
+        deleted = await reaction_repo.delete_one(
+            workspace_id,
+            {"message_id": message_id, "user_id": user_id, "emoji": clean_emoji},
+        )
+        active = False
+        if deleted > 0:
+            updated_raw = await msg_collection.find_one_and_update(
+                {"_id": PydanticObjectId(message_id), "workspace_id": workspace_id},
+                {"$inc": {f"reactions.{clean_emoji}": -1}},
+                return_document=ReturnDocument.AFTER,
+            )
+            if updated_raw and updated_raw.get("reactions", {}).get(clean_emoji, 0) <= 0:
+                updated_raw = await msg_collection.find_one_and_update(
+                    {"_id": PydanticObjectId(message_id), "workspace_id": workspace_id},
+                    {"$unset": {f"reactions.{clean_emoji}": ""}},
+                    return_document=ReturnDocument.AFTER,
+                )
+        else:
+            updated_raw = await msg_collection.find_one(
+                {"_id": PydanticObjectId(message_id), "workspace_id": workspace_id}
+            )
+
+    raw_counts = (updated_raw or {}).get("reactions", {})
+    counts = {k: int(v) for k, v in raw_counts.items() if int(v) > 0}
+
+    await room_manager.publish(
+        workspace_id,
+        channel_id,
+        {
+            "type": "reaction.updated",
+            "workspace_id": workspace_id,
+            "channel_id": channel_id,
+            "message_id": message_id,
+            "emoji": clean_emoji,
+            "user_id": user_id,
+            "active": active,
+            "reactions": counts,
+        },
+    )
+
+    return ReactionToggleOut(
+        message_id=message_id,
+        emoji=clean_emoji,
+        active=active,
+        reactions=counts,
+    )
 
 
 async def get_missed_messages(

@@ -1,6 +1,6 @@
 export type WorkspaceRole = "owner" | "admin" | "member" | "guest";
 
-export type PresenceStatus = "online" | "away" | "dnd" | "offline";
+export type PresenceStatus = "online" | "away" | "offline";
 
 export type ChannelType = "public" | "private" | "dm" | "group_dm";
 
@@ -79,10 +79,27 @@ export interface MessageDTO {
   thread_root_id?: string | null;
   reply_count: number;
   attachments: MessageAttachmentDTO[];
-  reactions: Record<string, string[]>;
+  reactions: Record<string, number>;
   schema_version: number;
   edited_at?: string | null;
+  deleted_at?: string | null;
+  is_deleted?: boolean;
   created_at: string;
+}
+
+export interface ToggleReactionRequest {
+  emoji: string;
+}
+
+export interface ReactionToggleResponse {
+  message_id: string;
+  emoji: string;
+  active: boolean;
+  reactions: Record<string, number>;
+}
+
+export interface PresenceResponse {
+  statuses: Record<string, PresenceStatus>;
 }
 
 /* --- REST Request / Response Payloads --- */
@@ -202,6 +219,7 @@ export type ClientWSFrame =
     }
   | { type: "typing.start"; channel_id: string }
   | { type: "typing.stop"; channel_id: string }
+  | { type: "presence.heartbeat"; status: PresenceStatus }
   | { type: "presence.update"; status: PresenceStatus };
 
 export type ServerWSFrame =
@@ -229,8 +247,24 @@ export type ServerWSFrame =
       message: MessageDTO;
       replayed?: boolean;
     }
-  | { type: "message.updated"; workspace_id: string; message: MessageDTO }
-  | { type: "message.deleted"; workspace_id: string; channel_id: string; message_id: string }
+  | { type: "message.updated"; workspace_id: string; channel_id: string; message: MessageDTO }
+  | {
+      type: "message.deleted";
+      workspace_id: string;
+      channel_id: string;
+      message_id: string;
+      deleted_at: string;
+    }
+  | {
+      type: "reaction.updated";
+      workspace_id: string;
+      channel_id: string;
+      message_id: string;
+      emoji: string;
+      user_id: string;
+      active: boolean;
+      reactions: Record<string, number>;
+    }
   | { type: "channel.created"; workspace_id: string; channel: ChannelDTO }
   | { type: "typing.start"; workspace_id: string; channel_id: string; user_id: string }
   | { type: "typing.stop"; workspace_id: string; channel_id: string; user_id: string }

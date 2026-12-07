@@ -50,7 +50,10 @@ from connect_api.schemas import (
     MembershipOut,
     MeOut,
     MessageOut,
+    PresenceOut,
+    ReactionToggleOut,
     RegisterRequest,
+    ToggleReactionIn,
     UpdateMessageIn,
     UserOut,
     WorkspaceOut,
@@ -64,7 +67,13 @@ from connect_api.security import (
     hash_refresh_token,
     verify_password,
 )
-from connect_api.ws import room_manager, send_channel_message
+from connect_api.ws import (
+    message_to_out,
+    room_manager,
+    send_channel_message,
+)
+from connect_api.ws.gateway import presence_redis_key
+from connect_api.ws.messages import toggle_message_reaction
 
 router = APIRouter()
 
@@ -155,21 +164,7 @@ def _channel_member_to_out(cm: ChannelMember) -> ChannelMemberOut:
 
 
 def _message_to_out(msg: Message) -> MessageOut:
-    return MessageOut(
-        id=str(msg.id),
-        workspace_id=msg.workspace_id,
-        channel_id=msg.channel_id,
-        seq=msg.seq,
-        author_id=msg.author_id,
-        text=msg.text,
-        thread_root_id=msg.thread_root_id,
-        reply_count=msg.reply_count,
-        reactions=msg.reactions,
-        attachments=msg.attachments,
-        schema_version=msg.schema_version,
-        edited_at=msg.edited_at,
-        created_at=msg.created_at,
-    )
+    return message_to_out(msg)
 
 
 async def _issue_session_tokens(
@@ -682,6 +677,24 @@ async def _assert_channel_access(auth: AuthContext, channel_id: str) -> Channel:
     return channel
 
 
+@router.get("/api/v1/presence", response_model=PresenceOut, tags=["presence"])
+async def get_workspace_presence(
+    auth: AuthContext = Depends(get_current_auth),
+) -> PresenceOut:
+    """Read workspace member presence statuses purely from Redis (never MongoDB)."""
+    members = await membership_repo.find_many(auth.workspace_id)
+    user_ids = [m.user_id for m in members]
+    if not user_ids or clients.redis_client is None:
+        return PresenceOut(statuses={uid: "offline" for uid in user_ids})
+
+    keys = [presence_redis_key(auth.workspace_id, uid) for uid in user_ids]
+    values = await clients.redis_client.mget(keys)
+    statuses: dict[str, str] = {}
+    for uid, val in zip(user_ids, values, strict=False):
+        statuses[uid] = val if val in {"online", "away", "offline"} else "offline"
+    return PresenceOut(statuses=statuses)  # type: ignore[arg-type]
+
+
 @router.get(
     "/api/v1/channels/{channel_id}/messages",
     response_model=CursorPageOut,
@@ -692,6 +705,7 @@ async def list_messages(
     before_id: str | None = Query(default=None),
     limit: int = Query(default=50, ge=1, le=100),
     thread_root_id: str | None = Query(default=None),
+    include_threads: bool = Query(default=False),
     auth: AuthContext = Depends(get_current_auth),
 ) -> CursorPageOut:
     await _assert_channel_access(auth, channel_id)
@@ -699,6 +713,8 @@ async def list_messages(
     query: dict[str, object] = {"channel_id": channel_id}
     if thread_root_id is not None:
         query["thread_root_id"] = thread_root_id
+    elif not include_threads:
+        query["thread_root_id"] = None
 
     if before_id is not None:
         try:
@@ -772,7 +788,7 @@ async def update_message(
         auth.workspace_id,
         {"_id": PydanticObjectId(message_id), "channel_id": channel_id},
     )
-    if existing is None:
+    if existing is None or existing.is_deleted:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Message not found")
     if existing.author_id != auth.user_id:
         raise HTTPException(
@@ -787,7 +803,18 @@ async def update_message(
     )
     if updated is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Message not found")
-    return _message_to_out(updated)
+    out = _message_to_out(updated)
+    await room_manager.publish(
+        auth.workspace_id,
+        channel_id,
+        {
+            "type": "message.updated",
+            "workspace_id": auth.workspace_id,
+            "channel_id": channel_id,
+            "message": out.model_dump(mode="json"),
+        },
+    )
+    return out
 
 
 @router.delete(
@@ -804,7 +831,7 @@ async def delete_message(
         auth.workspace_id,
         {"_id": PydanticObjectId(message_id), "channel_id": channel_id},
     )
-    if existing is None:
+    if existing is None or existing.is_deleted:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Message not found")
 
     if existing.author_id != auth.user_id and not has_permission(
@@ -815,4 +842,51 @@ async def delete_message(
             detail="Insufficient permissions to delete this message",
         )
 
-    await message_repo.delete_by_id(auth.workspace_id, message_id)
+    deleted_at = datetime.now(UTC)
+    await message_repo.update_by_id(
+        auth.workspace_id,
+        message_id,
+        {"$set": {"is_deleted": True, "deleted_at": deleted_at, "text": ""}},
+    )
+    await room_manager.publish(
+        auth.workspace_id,
+        channel_id,
+        {
+            "type": "message.deleted",
+            "workspace_id": auth.workspace_id,
+            "channel_id": channel_id,
+            "message_id": message_id,
+            "deleted_at": deleted_at.isoformat(),
+        },
+    )
+
+
+@router.post(
+    "/api/v1/channels/{channel_id}/messages/{message_id}/reactions",
+    response_model=ReactionToggleOut,
+    tags=["reactions"],
+)
+async def toggle_reaction(
+    channel_id: str,
+    message_id: str,
+    payload: ToggleReactionIn,
+    auth: AuthContext = Depends(require_permission(Permission.MESSAGE_REACT)),
+) -> ReactionToggleOut:
+    await _assert_channel_access(auth, channel_id)
+    try:
+        return await toggle_message_reaction(
+            workspace_id=auth.workspace_id,
+            channel_id=channel_id,
+            message_id=message_id,
+            user_id=auth.user_id,
+            emoji=payload.emoji,
+            room_manager=room_manager,
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
+        ) from exc
+    except LookupError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)
+        ) from exc
