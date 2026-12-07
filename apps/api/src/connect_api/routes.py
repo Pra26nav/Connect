@@ -1,10 +1,8 @@
-import asyncio
 import json
 import re
 import secrets
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
-from uuid import uuid4
 
 from beanie import PydanticObjectId
 from fastapi import (
@@ -15,8 +13,6 @@ from fastapi import (
     Query,
     Request,
     Response,
-    WebSocket,
-    WebSocketDisconnect,
     status,
 )
 from pymongo import DESCENDING
@@ -33,7 +29,6 @@ from connect_api.deps import (
 from connect_api.models import (
     Channel,
     ChannelMember,
-    LastMessageSummary,
     Membership,
     Message,
     User,
@@ -69,6 +64,7 @@ from connect_api.security import (
     hash_refresh_token,
     verify_password,
 )
+from connect_api.ws import room_manager, send_channel_message
 
 router = APIRouter()
 
@@ -743,72 +739,21 @@ async def create_message(
     auth: AuthContext = Depends(require_permission(Permission.MESSAGE_SEND)),
 ) -> MessageOut:
     await _assert_channel_access(auth, channel_id)
-
-    updated_channel = await channel_repo.update_by_id(
-        auth.workspace_id,
-        channel_id,
-        {"$inc": {"last_seq": 1}},
-    )
-    if updated_channel is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Channel not found")
-
-    seq = updated_channel.last_seq
-    message = await message_repo.insert(
-        auth.workspace_id,
-        Message(
+    try:
+        out, _ = await send_channel_message(
             workspace_id=auth.workspace_id,
             channel_id=channel_id,
-            seq=seq,
             author_id=auth.user_id,
             text=payload.text,
+            room_manager=room_manager,
+            client_msg_id=payload.client_msg_id,
             thread_root_id=payload.thread_root_id,
             attachments=payload.attachments,
-        ),
-    )
-
-    if payload.thread_root_id:
-        await message_repo.update_by_id(
-            auth.workspace_id,
-            payload.thread_root_id,
-            {"$inc": {"reply_count": 1}},
         )
-    else:
-        summary = LastMessageSummary(
-            message_id=str(message.id),
-            seq=seq,
-            author_id=auth.user_id,
-            text=message.text,
-            created_at=message.created_at,
-        )
-        await channel_repo.update_by_id(
-            auth.workspace_id,
-            channel_id,
-            {"$set": {"last_message": summary.model_dump(mode="json")}},
-        )
-
-    await channel_member_repo.update_one(
-        auth.workspace_id,
-        {"channel_id": channel_id, "user_id": auth.user_id},
-        {"$set": {"last_read_seq": seq}},
-    )
-
-    out = _message_to_out(message)
-
-    if clients.redis_client is not None:
-        event = {
-            "type": "message.created",
-            "workspace_id": auth.workspace_id,
-            "message": out.model_dump(mode="json"),
-        }
-        await clients.redis_client.publish(f"ws:workspace:{auth.workspace_id}", json.dumps(event))
-
-    if clients.arq_pool is not None:
-        await clients.arq_pool.enqueue_job(
-            "index_message_in_search",
-            auth.workspace_id,
-            str(message.id),
-        )
-
+    except LookupError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Channel not found"
+        ) from exc
     return out
 
 
@@ -871,80 +816,3 @@ async def delete_message(
         )
 
     await message_repo.delete_by_id(auth.workspace_id, message_id)
-
-
-# ---------------------------------------------------------------------------
-# WebSocket
-# ---------------------------------------------------------------------------
-
-
-@router.websocket("/ws")
-async def workspace_websocket(websocket: WebSocket) -> None:
-    workspace_id = getattr(websocket.state, "workspace_id", None)
-    if not workspace_id:
-        await websocket.close(code=4400)
-        return
-
-    await websocket.accept()
-    connection_id = str(uuid4())
-    await websocket.send_json(
-        {
-            "type": "ws.ready",
-            "workspace_id": workspace_id,
-            "connection_id": connection_id,
-        }
-    )
-
-    pubsub = None
-    listener_task: asyncio.Task[None] | None = None
-
-    if clients.redis_client is not None:
-        pubsub = clients.redis_client.pubsub()
-        await pubsub.subscribe(f"ws:workspace:{workspace_id}")
-
-        async def _forward_pubsub() -> None:
-            assert pubsub is not None
-            async for raw_msg in pubsub.listen():
-                if raw_msg.get("type") == "message":
-                    data = raw_msg.get("data")
-                    if isinstance(data, str):
-                        await websocket.send_text(data)
-
-        listener_task = asyncio.create_task(_forward_pubsub())
-
-    try:
-        while True:
-            raw = await websocket.receive_text()
-            try:
-                frame = json.loads(raw)
-            except json.JSONDecodeError:
-                await websocket.send_json({"type": "ws.error", "message": "Invalid JSON frame"})
-                continue
-
-            frame_type = frame.get("type")
-            if frame_type == "ws.ping":
-                await websocket.send_json(
-                    {
-                        "type": "ws.pong",
-                        "timestamp": datetime.now(UTC).isoformat(),
-                    }
-                )
-            elif (
-                frame_type in {"typing.start", "typing.stop", "presence.update"}
-                and clients.redis_client is not None
-            ):
-                frame["workspace_id"] = workspace_id
-                await clients.redis_client.publish(
-                    f"ws:workspace:{workspace_id}",
-                    json.dumps(frame),
-                )
-    except WebSocketDisconnect:
-        pass
-    finally:
-        if listener_task is not None:
-            listener_task.cancel()
-            with suppress(asyncio.CancelledError):
-                await listener_task
-        if pubsub is not None:
-            await pubsub.unsubscribe(f"ws:workspace:{workspace_id}")
-            await pubsub.aclose()

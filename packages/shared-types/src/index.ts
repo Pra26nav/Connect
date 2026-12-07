@@ -75,6 +75,7 @@ export interface MessageDTO {
   seq: number;
   author_id: string;
   text: string;
+  client_msg_id?: string | null;
   thread_root_id?: string | null;
   reply_count: number;
   attachments: MessageAttachmentDTO[];
@@ -109,6 +110,7 @@ export interface CreateChannelRequest {
 
 export interface CreateMessageRequest {
   text: string;
+  client_msg_id?: string | null;
   thread_root_id?: string | null;
   attachments?: MessageAttachmentDTO[];
 }
@@ -132,20 +134,49 @@ export interface ApiErrorResponse {
 
 export type ClientWSFrame =
   | { type: "ws.ping"; timestamp: string }
-  | { type: "channel.subscribe"; channel_id: string }
+  | { type: "channel.subscribe"; channel_id: string; last_seq?: number }
   | { type: "channel.unsubscribe"; channel_id: string }
-  | { type: "typing.start"; channel_id: string; user_id: string }
-  | { type: "typing.stop"; channel_id: string; user_id: string }
-  | { type: "presence.update"; user_id: string; status: PresenceStatus };
+  | { type: "channel.catchup"; channel_id: string; last_seq: number }
+  | {
+      type: "message.send";
+      channel_id: string;
+      text: string;
+      client_msg_id?: string;
+      thread_root_id?: string | null;
+    }
+  | { type: "typing.start"; channel_id: string }
+  | { type: "typing.stop"; channel_id: string }
+  | { type: "presence.update"; status: PresenceStatus };
 
 export type ServerWSFrame =
-  | { type: "ws.ready"; workspace_id: string; connection_id: string }
+  | { type: "ws.ready"; workspace_id: string; user_id: string; connection_id: string }
   | { type: "ws.pong"; timestamp: string }
-  | { type: "message.created"; workspace_id: string; message: MessageDTO }
+  | { type: "channel.subscribed"; workspace_id: string; channel_id: string; last_seq: number }
+  | { type: "channel.unsubscribed"; workspace_id: string; channel_id: string }
+  | {
+      type: "channel.catchup_complete";
+      workspace_id: string;
+      channel_id: string;
+      last_seq: number;
+      replayed_count: number;
+    }
+  | {
+      type: "message.ack";
+      client_msg_id?: string | null;
+      message: MessageDTO;
+      deduplicated: boolean;
+    }
+  | {
+      type: "message.created";
+      workspace_id: string;
+      channel_id: string;
+      message: MessageDTO;
+      replayed?: boolean;
+    }
   | { type: "message.updated"; workspace_id: string; message: MessageDTO }
   | { type: "message.deleted"; workspace_id: string; channel_id: string; message_id: string }
   | { type: "channel.created"; workspace_id: string; channel: ChannelDTO }
   | { type: "typing.start"; workspace_id: string; channel_id: string; user_id: string }
   | { type: "typing.stop"; workspace_id: string; channel_id: string; user_id: string }
   | { type: "presence.update"; workspace_id: string; user_id: string; status: PresenceStatus }
-  | { type: "ws.error"; message: string; code?: string };
+  | { type: "ws.error"; message: string; code?: string; channel_id?: string };

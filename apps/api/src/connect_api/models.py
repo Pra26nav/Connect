@@ -136,6 +136,7 @@ class Message(TenantDocument):
     seq: int
     author_id: str
     text: str
+    client_msg_id: str | None = None
     thread_root_id: str | None = None
     reply_count: int = 0
     reactions: dict[str, list[str]] = Field(default_factory=dict)
@@ -163,6 +164,16 @@ class Message(TenantDocument):
             IndexModel(
                 [("workspace_id", ASCENDING), ("author_id", ASCENDING), ("created_at", DESCENDING)],
                 name="idx_workspace_author_created",
+            ),
+            IndexModel(
+                [
+                    ("workspace_id", ASCENDING),
+                    ("channel_id", ASCENDING),
+                    ("client_msg_id", ASCENDING),
+                ],
+                unique=True,
+                partialFilterExpression={"client_msg_id": {"$type": "string"}},
+                name="uniq_workspace_channel_client_msg_id",
             ),
         ]
 

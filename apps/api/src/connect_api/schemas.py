@@ -135,6 +135,7 @@ class MessageOut(BaseModel):
     seq: int
     author_id: str
     text: str
+    client_msg_id: str | None = None
     thread_root_id: str | None = None
     reply_count: int = 0
     reactions: dict[str, list[str]] = Field(default_factory=dict)
@@ -146,6 +147,7 @@ class MessageOut(BaseModel):
 
 class CreateMessageIn(BaseModel):
     text: str = Field(min_length=1)
+    client_msg_id: str | None = Field(default=None, min_length=1, max_length=128)
     thread_root_id: str | None = None
     attachments: list[MessageAttachment] = Field(default_factory=list)
 

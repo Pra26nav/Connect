@@ -9,6 +9,7 @@ from connect_api.config import get_settings
 from connect_api.db import clients, close_db, init_db
 from connect_api.models import Workspace
 from connect_api.routes import router
+from connect_api.ws import room_manager, ws_router
 
 
 async def lookup_workspace_id_by_slug(slug: str) -> str | None:
@@ -23,6 +24,7 @@ async def lifespan(_: FastAPI):
     try:
         yield
     finally:
+        await room_manager.shutdown()
         await close_db()
 
 
@@ -64,6 +66,7 @@ def create_app(*, slug_resolver: WorkspaceSlugResolver | None = None) -> FastAPI
         )
 
     app.include_router(router)
+    app.include_router(ws_router)
     return app
 
 

@@ -27,13 +27,35 @@ async def isolated_app() -> AsyncIterator[httpx.AsyncClient]:
     redis_client = fakeredis.aioredis.FakeRedis(decode_responses=True)
     db = mongo_client["connect_test"]
     orig_list_names = db.list_collection_names
+    orig_get_collection = db.get_collection
 
     async def _compat_list_collection_names(*args: object, **kwargs: object) -> list[str]:
         kwargs.pop("authorizedCollections", None)
         kwargs.pop("nameOnly", None)
         return await orig_list_names(*args, **kwargs)
 
+    def _compat_get_collection(name: str, *args: object, **kwargs: object) -> object:
+        col = orig_get_collection(name, *args, **kwargs)
+        orig_create_indexes = col.create_indexes
+
+        async def _compat_create_indexes(
+            indexes: list[object], *cargs: object, **ckwargs: object
+        ) -> object:
+            # mongomock ignores partialFilterExpression; drop partial unique indexes in mock DB
+            filtered = [
+                idx
+                for idx in indexes
+                if not getattr(idx, "document", {}).get("partialFilterExpression")
+            ]
+            if not filtered:
+                return []
+            return await orig_create_indexes(filtered, *cargs, **ckwargs)
+
+        col.create_indexes = _compat_create_indexes  # type: ignore[method-assign]
+        return col
+
     db.list_collection_names = _compat_list_collection_names  # type: ignore[method-assign]
+    db.get_collection = _compat_get_collection  # type: ignore[method-assign]
 
     await init_beanie(
         database=db,

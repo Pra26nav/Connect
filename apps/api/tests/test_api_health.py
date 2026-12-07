@@ -1,5 +1,5 @@
 from connect_api.main import create_app
-from connect_api.routes import router
+from connect_api.ws import ws_router
 from fastapi.testclient import TestClient
 
 
@@ -20,7 +20,7 @@ def test_app_registers_expected_routes() -> None:
     assert "/api/v1/channels/{channel_id}/join" in openapi_paths
     assert "/api/v1/channels/{channel_id}/read" in openapi_paths
     assert "/api/v1/channels/{channel_id}/messages" in openapi_paths
-    ws_paths = {getattr(route, "path", None) for route in router.routes}
+    ws_paths = {getattr(route, "path", None) for route in ws_router.routes}
     assert "/ws" in ws_paths
 
 
