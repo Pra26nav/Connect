@@ -1,0 +1,235 @@
+import type { QueryClient } from "@tanstack/react-query";
+import type { ChannelDTO, MessageDTO } from "@connect/shared-types";
+
+export type OptimisticStatus = "sending" | "sent" | "failed";
+
+export interface ClientMessage extends MessageDTO {
+  client_status?: OptimisticStatus;
+  error_message?: string;
+}
+
+export interface MessagePageCache {
+  items: ClientMessage[];
+  has_more: boolean;
+  next_cursor?: string | null;
+}
+
+export const channelsQueryKey = (workspaceSlug: string | null) =>
+  ["channels", workspaceSlug] as const;
+
+export const messagesQueryKey = (workspaceSlug: string | null, channelId: string | null) =>
+  ["messages", workspaceSlug, channelId] as const;
+
+export const threadQueryKey = (
+  workspaceSlug: string | null,
+  channelId: string | null,
+  threadRootId: string | null
+) => ["thread", workspaceSlug, channelId, threadRootId] as const;
+
+function mergeChronologicalMessage(
+  existing: ClientMessage[],
+  incoming: ClientMessage
+): ClientMessage[] {
+  const matchIdx = existing.findIndex(
+    (m) =>
+      m.id === incoming.id ||
+      (incoming.client_msg_id && m.client_msg_id === incoming.client_msg_id)
+  );
+
+  if (matchIdx >= 0) {
+    const copy = [...existing];
+    copy[matchIdx] = incoming;
+    return sortMessagesChronologically(copy);
+  }
+  return sortMessagesChronologically([...existing, incoming]);
+}
+
+export function sortMessagesChronologically(items: ClientMessage[]): ClientMessage[] {
+  return [...items].sort((a, b) => {
+    const aPending = a.seq <= 0;
+    const bPending = b.seq <= 0;
+    if (aPending !== bPending) return aPending ? 1 : -1;
+    if (a.seq !== b.seq) return a.seq - b.seq;
+    return a.created_at.localeCompare(b.created_at);
+  });
+}
+
+export function upsertOptimisticMessage(
+  queryClient: QueryClient,
+  workspaceSlug: string,
+  channelId: string,
+  optimistic: ClientMessage
+): void {
+  const key = optimistic.thread_root_id
+    ? threadQueryKey(workspaceSlug, channelId, optimistic.thread_root_id)
+    : messagesQueryKey(workspaceSlug, channelId);
+
+  queryClient.setQueryData<MessagePageCache>(key, (prev) => {
+    const current = prev ?? { items: [], has_more: false, next_cursor: null };
+    return {
+      ...current,
+      items: mergeChronologicalMessage(current.items, optimistic),
+    };
+  });
+}
+
+export function updateOptimisticStatus(
+  queryClient: QueryClient,
+  workspaceSlug: string,
+  channelId: string,
+  clientMsgId: string,
+  status: OptimisticStatus,
+  options?: { errorMessage?: string; threadRootId?: string | null }
+): void {
+  const key = options?.threadRootId
+    ? threadQueryKey(workspaceSlug, channelId, options.threadRootId)
+    : messagesQueryKey(workspaceSlug, channelId);
+
+  queryClient.setQueryData<MessagePageCache>(key, (prev) => {
+    if (!prev) return prev;
+    return {
+      ...prev,
+      items: prev.items.map((item) =>
+        item.client_msg_id === clientMsgId
+          ? {
+              ...item,
+              client_status: status,
+              error_message: options?.errorMessage,
+            }
+          : item
+      ),
+    };
+  });
+}
+
+export function removeOptimisticMessage(
+  queryClient: QueryClient,
+  workspaceSlug: string,
+  channelId: string,
+  clientMsgId: string,
+  threadRootId?: string | null
+): void {
+  const key = threadRootId
+    ? threadQueryKey(workspaceSlug, channelId, threadRootId)
+    : messagesQueryKey(workspaceSlug, channelId);
+
+  queryClient.setQueryData<MessagePageCache>(key, (prev) => {
+    if (!prev) return prev;
+    return {
+      ...prev,
+      items: prev.items.filter((item) => item.client_msg_id !== clientMsgId),
+    };
+  });
+}
+
+export function applyConfirmedMessageToCache(
+  queryClient: QueryClient,
+  workspaceSlug: string,
+  incoming: MessageDTO,
+  options: {
+    activeChannelId: string | null;
+    currentUserId: string | null;
+    replayed?: boolean;
+  }
+): void {
+  const confirmed: ClientMessage = {
+    ...incoming,
+    client_status: "sent",
+    error_message: undefined,
+  };
+
+  if (incoming.thread_root_id) {
+    queryClient.setQueryData<MessagePageCache>(
+      threadQueryKey(workspaceSlug, incoming.channel_id, incoming.thread_root_id),
+      (prev) => {
+        if (!prev) return prev;
+        return {
+          ...prev,
+          items: mergeChronologicalMessage(prev.items, confirmed),
+        };
+      }
+    );
+
+    if (!options.replayed) {
+      queryClient.setQueryData<MessagePageCache>(
+        messagesQueryKey(workspaceSlug, incoming.channel_id),
+        (prev) => {
+          if (!prev) return prev;
+          return {
+            ...prev,
+            items: prev.items.map((m) =>
+              m.id === incoming.thread_root_id
+                ? { ...m, reply_count: Math.max(m.reply_count + 1, 1) }
+                : m
+            ),
+          };
+        }
+      );
+    }
+  } else {
+    queryClient.setQueryData<MessagePageCache>(
+      messagesQueryKey(workspaceSlug, incoming.channel_id),
+      (prev) => {
+        if (!prev) {
+          return { items: [confirmed], has_more: false, next_cursor: null };
+        }
+        return {
+          ...prev,
+          items: mergeChronologicalMessage(prev.items, confirmed),
+        };
+      }
+    );
+  }
+
+  queryClient.setQueryData<ChannelDTO[]>(channelsQueryKey(workspaceSlug), (prev) => {
+    if (!prev) return prev;
+    return prev.map((ch) => {
+      if (ch.id !== incoming.channel_id) return ch;
+      const isUnreadIncrement =
+        !options.replayed &&
+        incoming.channel_id !== options.activeChannelId &&
+        incoming.author_id !== options.currentUserId &&
+        incoming.seq > ch.last_seq;
+
+      return {
+        ...ch,
+        last_seq: Math.max(ch.last_seq, incoming.seq),
+        last_message: incoming.thread_root_id
+          ? ch.last_message
+          : {
+              message_id: incoming.id,
+              seq: incoming.seq,
+              author_id: incoming.author_id,
+              text: incoming.text,
+              created_at: incoming.created_at,
+            },
+        unread_count: isUnreadIncrement ? ch.unread_count + 1 : ch.unread_count,
+      };
+    });
+  });
+}
+
+export function prependOlderMessagesToCache(
+  queryClient: QueryClient,
+  workspaceSlug: string,
+  channelId: string,
+  olderItems: MessageDTO[],
+  hasMore: boolean,
+  nextCursor?: string | null
+): void {
+  queryClient.setQueryData<MessagePageCache>(
+    messagesQueryKey(workspaceSlug, channelId),
+    (prev) => {
+      const current = prev ?? { items: [], has_more: false, next_cursor: null };
+      let merged = current.items;
+      for (const msg of olderItems) {
+        merged = mergeChronologicalMessage(merged, { ...msg, client_status: "sent" });
+      }
+      return {
+        items: merged,
+        has_more: hasMore,
+        next_cursor: nextCursor ?? null,
+      };
+    }
+  );
+}

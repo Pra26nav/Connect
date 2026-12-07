@@ -1,53 +1,252 @@
 import { useEffect, useRef } from "react";
+import type { QueryClient } from "@tanstack/react-query";
 import type { ClientWSFrame, ServerWSFrame } from "@connect/shared-types";
+import { applyConfirmedMessageToCache } from "./cache";
+import { useAppStore, type WSStatus } from "../stores/appStore";
 
 const WS_BASE = import.meta.env.VITE_WS_URL ?? "ws://localhost:8000";
 
-export function useWorkspaceSocket(
-  workspaceId: string | null,
-  onFrame: (frame: ServerWSFrame) => void
-) {
-  const socketRef = useRef<WebSocket | null>(null);
-  const onFrameRef = useRef(onFrame);
-  onFrameRef.current = onFrame;
+interface SocketCallbacks {
+  onStatusChange: (status: WSStatus) => void;
+  onFrame: (frame: ServerWSFrame) => void;
+}
 
-  useEffect(() => {
-    if (!workspaceId) return;
+export class RealtimeSocketClient {
+  private ws: WebSocket | null = null;
+  private attempt = 0;
+  private reconnectTimer: number | null = null;
+  private pingTimer: number | null = null;
+  private manuallyClosed = false;
+  private activeChannelIds = new Set<string>();
+  private lastSeqByChannel = new Map<string, number>();
 
-    const ws = new WebSocket(`${WS_BASE}/ws/${workspaceId}`);
-    socketRef.current = ws;
+  constructor(
+    private readonly token: string,
+    private readonly callbacks: SocketCallbacks
+  ) {}
+
+  connect(): void {
+    this.manuallyClosed = false;
+    this.openSocket();
+  }
+
+  disconnect(): void {
+    this.manuallyClosed = true;
+    this.clearTimers();
+    if (this.ws) {
+      this.ws.close(1000, "Client disconnect");
+      this.ws = null;
+    }
+    this.callbacks.onStatusChange("disconnected");
+  }
+
+  seedChannelLastSeq(channelId: string, seq: number): void {
+    const prev = this.lastSeqByChannel.get(channelId) ?? 0;
+    if (seq > prev) {
+      this.lastSeqByChannel.set(channelId, seq);
+    }
+  }
+
+  subscribeChannel(channelId: string): void {
+    this.activeChannelIds.add(channelId);
+    if (this.ws?.readyState === WebSocket.OPEN) {
+      const lastSeq = this.lastSeqByChannel.get(channelId);
+      const frame: ClientWSFrame =
+        lastSeq !== undefined
+          ? { type: "channel.subscribe", channel_id: channelId, last_seq: lastSeq }
+          : { type: "channel.subscribe", channel_id: channelId };
+      this.ws.send(JSON.stringify(frame));
+    }
+  }
+
+  unsubscribeChannel(channelId: string): void {
+    this.activeChannelIds.delete(channelId);
+    if (this.ws?.readyState === WebSocket.OPEN) {
+      this.ws.send(JSON.stringify({ type: "channel.unsubscribe", channel_id: channelId }));
+    }
+  }
+
+  sendFrame(frame: ClientWSFrame): boolean {
+    if (this.ws?.readyState !== WebSocket.OPEN) {
+      return false;
+    }
+    this.ws.send(JSON.stringify(frame));
+    return true;
+  }
+
+  private openSocket(): void {
+    this.clearTimers();
+    this.callbacks.onStatusChange(this.attempt > 0 ? "reconnecting" : "connecting");
+
+    const ws = new WebSocket(`${WS_BASE}/ws?token=${encodeURIComponent(this.token)}`);
+    this.ws = ws;
+
+    ws.onopen = () => {
+      this.attempt = 0;
+      this.callbacks.onStatusChange("connected");
+
+      for (const channelId of this.activeChannelIds) {
+        const lastSeq = this.lastSeqByChannel.get(channelId);
+        const subFrame: ClientWSFrame =
+          lastSeq !== undefined
+            ? { type: "channel.subscribe", channel_id: channelId, last_seq: lastSeq }
+            : { type: "channel.subscribe", channel_id: channelId };
+        ws.send(JSON.stringify(subFrame));
+      }
+
+      this.pingTimer = window.setInterval(() => {
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.send(
+            JSON.stringify({
+              type: "ws.ping",
+              timestamp: new Date().toISOString(),
+            } satisfies ClientWSFrame)
+          );
+        }
+      }, 25_000);
+    };
 
     ws.onmessage = (event) => {
       try {
         const frame = JSON.parse(event.data) as ServerWSFrame;
-        onFrameRef.current(frame);
+        if (frame.type === "message.created") {
+          this.seedChannelLastSeq(frame.channel_id, frame.message.seq);
+        } else if (frame.type === "channel.subscribed") {
+          // Only seed if we didn't already track an older last_seq before disconnect
+          if (!this.lastSeqByChannel.has(frame.channel_id)) {
+            this.lastSeqByChannel.set(frame.channel_id, frame.last_seq);
+          }
+        } else if (frame.type === "channel.catchup_complete") {
+          this.seedChannelLastSeq(frame.channel_id, frame.last_seq);
+        }
+        this.callbacks.onFrame(frame);
       } catch {
         // Ignore malformed frames
       }
     };
 
-    const pingInterval = window.setInterval(() => {
-      if (ws.readyState === WebSocket.OPEN) {
-        const ping: ClientWSFrame = {
-          type: "ws.ping",
-          timestamp: new Date().toISOString(),
-        };
-        ws.send(JSON.stringify(ping));
+    ws.onclose = (event) => {
+      this.clearTimers();
+      if (this.manuallyClosed || event.code === 4401 || event.code === 4403) {
+        this.callbacks.onStatusChange("disconnected");
+        return;
       }
-    }, 30000);
+      this.scheduleReconnect();
+    };
+
+    ws.onerror = () => {
+      // onclose handles reconnect backoff
+    };
+  }
+
+  private scheduleReconnect(): void {
+    const capMs = Math.min(30_000, 500 * 2 ** this.attempt);
+    // Equal jitter: [0.5 * cap, cap]
+    const delayMs = Math.round(capMs * (0.5 + Math.random() * 0.5));
+    this.attempt += 1;
+    this.callbacks.onStatusChange("reconnecting");
+
+    this.reconnectTimer = window.setTimeout(() => {
+      if (!this.manuallyClosed) {
+        this.openSocket();
+      }
+    }, delayMs);
+  }
+
+  private clearTimers(): void {
+    if (this.reconnectTimer !== null) {
+      window.clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    if (this.pingTimer !== null) {
+      window.clearInterval(this.pingTimer);
+      this.pingTimer = null;
+    }
+  }
+}
+
+export function useRealtimeSync(
+  queryClient: QueryClient,
+  options: {
+    accessToken: string | null;
+    workspaceSlug: string | null;
+    activeChannelId: string | null;
+    currentUserId: string | null;
+    onAck?: (clientMsgId: string, ok: boolean, error?: string) => void;
+  }
+): RealtimeSocketClient | null {
+  const clientRef = useRef<RealtimeSocketClient | null>(null);
+  const { accessToken, workspaceSlug, activeChannelId, currentUserId } = options;
+
+  const latestRef = useRef(options);
+  latestRef.current = options;
+
+  const setWsStatus = useAppStore((s) => s.setWsStatus);
+  const setTypingUser = useAppStore((s) => s.setTypingUser);
+  const announce = useAppStore((s) => s.announce);
+
+  useEffect(() => {
+    if (!accessToken || !workspaceSlug) {
+      clientRef.current?.disconnect();
+      clientRef.current = null;
+      return;
+    }
+
+    const client = new RealtimeSocketClient(accessToken, {
+      onStatusChange: (status) => setWsStatus(status),
+      onFrame: (frame) => {
+        const ctx = latestRef.current;
+        if (!ctx.workspaceSlug) return;
+
+        if (frame.type === "message.created") {
+          applyConfirmedMessageToCache(queryClient, ctx.workspaceSlug, frame.message, {
+            activeChannelId: ctx.activeChannelId,
+            currentUserId: ctx.currentUserId,
+            replayed: frame.replayed,
+          });
+          if (frame.message.client_msg_id) {
+            ctx.onAck?.(frame.message.client_msg_id, true);
+          }
+          if (frame.message.author_id !== ctx.currentUserId && !frame.replayed) {
+            announce(`New message: ${frame.message.text.slice(0, 120)}`);
+          }
+        } else if (frame.type === "message.ack") {
+          applyConfirmedMessageToCache(queryClient, ctx.workspaceSlug, frame.message, {
+            activeChannelId: ctx.activeChannelId,
+            currentUserId: ctx.currentUserId,
+          });
+          if (frame.client_msg_id) {
+            ctx.onAck?.(frame.client_msg_id, true);
+          }
+        } else if (frame.type === "typing.start") {
+          if (frame.user_id !== ctx.currentUserId) {
+            setTypingUser(frame.channel_id, frame.user_id, true);
+          }
+        } else if (frame.type === "typing.stop") {
+          setTypingUser(frame.channel_id, frame.user_id, false);
+        }
+      },
+    });
+
+    clientRef.current = client;
+    client.connect();
 
     return () => {
-      window.clearInterval(pingInterval);
-      ws.close();
-      socketRef.current = null;
-    };
-  }, [workspaceId]);
-
-  return {
-    sendFrame: (frame: ClientWSFrame) => {
-      if (socketRef.current?.readyState === WebSocket.OPEN) {
-        socketRef.current.send(JSON.stringify(frame));
+      client.disconnect();
+      if (clientRef.current === client) {
+        clientRef.current = null;
       }
-    },
-  };
+    };
+  }, [accessToken, workspaceSlug, queryClient, setWsStatus, setTypingUser, announce]);
+
+  useEffect(() => {
+    const client = clientRef.current;
+    if (!client || !activeChannelId) return;
+    client.subscribeChannel(activeChannelId);
+    return () => {
+      client.unsubscribeChannel(activeChannelId);
+    };
+  }, [activeChannelId, accessToken]);
+
+  return clientRef.current;
 }

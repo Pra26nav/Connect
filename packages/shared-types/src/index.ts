@@ -119,6 +119,62 @@ export interface UpdateMessageRequest {
   text: string;
 }
 
+export interface LoginRequest {
+  email: string;
+  password: string;
+}
+
+export interface RegisterRequest {
+  email: string;
+  username: string;
+  display_name: string;
+  password: string;
+  invite_code?: string | null;
+}
+
+export interface AuthTokenResponse {
+  access_token: string;
+  token_type: "bearer";
+  expires_in: number;
+  user: UserDTO;
+  membership: WorkspaceMemberDTO;
+}
+
+export interface MeResponse {
+  user: UserDTO;
+  membership: WorkspaceMemberDTO;
+  permissions: string[];
+}
+
+export interface CreateInviteRequest {
+  role: WorkspaceRole;
+  expires_in_hours?: number;
+  max_uses?: number | null;
+}
+
+export interface InviteDTO {
+  id: string;
+  workspace_id: string;
+  code: string;
+  invite_path: string;
+  role: WorkspaceRole;
+  expires_at: string;
+  max_uses?: number | null;
+  uses: number;
+  revoked: boolean;
+  created_at: string;
+}
+
+export interface ChannelMemberDTO {
+  id: string;
+  workspace_id: string;
+  channel_id: string;
+  user_id: string;
+  last_read_seq: number;
+  muted: boolean;
+  joined_at: string;
+}
+
 export interface HealthCheckResponse {
   status: "ok" | "degraded";
   mongodb: "ok" | "error";

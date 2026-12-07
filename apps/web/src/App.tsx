@@ -1,24 +1,65 @@
-import { FormEvent, useEffect, useMemo, useState } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import type { ServerWSFrame, WorkspaceMemberDTO } from "@connect/shared-types";
-import { apiClient } from "./lib/api";
-import { useWorkspaceSocket } from "./lib/ws";
-import { ThemeMode, useAppStore } from "./stores/appStore";
+import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import type { ChannelType, WorkspaceMemberDTO, WorkspaceRole } from "@connect/shared-types";
+import { apiClient, ApiError } from "./lib/api";
+import {
+  channelsQueryKey,
+  messagesQueryKey,
+  prependOlderMessagesToCache,
+  removeOptimisticMessage,
+  sortMessagesChronologically,
+  threadQueryKey,
+  updateOptimisticStatus,
+  upsertOptimisticMessage,
+  type ClientMessage,
+  type MessagePageCache,
+} from "./lib/cache";
+import { useRealtimeSync } from "./lib/ws";
+import { useAppStore, type ThemeMode } from "./stores/appStore";
+import { AuthScreen } from "./components/AuthScreen";
+import { CreateChannelModal } from "./components/CreateChannelModal";
+import { InviteModal } from "./components/InviteModal";
 import { MessageList } from "./components/MessageList";
+import { Sidebar } from "./components/Sidebar";
+import { ThreadPanel } from "./components/ThreadPanel";
 
 export function App() {
   const queryClient = useQueryClient();
   const {
+    accessToken,
+    workspaceSlug,
     activeWorkspaceId,
     activeChannelId,
-    activeUserId,
+    activeThreadRootId,
+    currentUser,
+    currentMembership,
+    isSidebarOpen,
+    isMobileDrawerOpen,
+    mobileTab,
+    wsStatus,
+    typingByChannel,
+    liveAnnouncement,
+    alertAnnouncement,
     theme,
-    setActiveWorkspaceId,
+    setSession,
+    clearSession,
     setActiveChannelId,
-    setActiveUserId,
+    setActiveThreadRootId,
+    toggleSidebar,
+    setMobileDrawerOpen,
+    setMobileTab,
+    announceAlert,
     setTheme,
   } = useAppStore();
+
   const [draft, setDraft] = useState("");
+  const [bootstrappingSession, setBootstrappingSession] = useState(Boolean(workspaceSlug));
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const [createChannelOpen, setCreateChannelOpen] = useState(false);
+  const [inviteModalOpen, setInviteModalOpen] = useState(false);
+
+  const pendingAckTimers = useRef<Map<string, number>>(new Map());
+  const typingTimeoutRef = useRef<number | null>(null);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -29,30 +70,51 @@ export function App() {
     }
   }, [theme]);
 
+  // Attempt silent refresh from httpOnly cookie if workspaceSlug is persisted
+  useEffect(() => {
+    let active = true;
+    if (accessToken || !workspaceSlug) {
+      setBootstrappingSession(false);
+      return;
+    }
+    apiClient
+      .refresh(workspaceSlug)
+      .then((res) => {
+        if (!active) return;
+        setSession({
+          accessToken: res.access_token,
+          workspaceSlug,
+          workspaceId: res.membership.workspace_id,
+          user: res.user,
+          membership: res.membership,
+        });
+      })
+      .catch(() => {
+        // No valid refresh cookie; show AuthScreen
+      })
+      .finally(() => {
+        if (active) setBootstrappingSession(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [accessToken, workspaceSlug, setSession]);
+
   const workspacesQuery = useQuery({
     queryKey: ["workspaces"],
     queryFn: apiClient.listWorkspaces,
   });
 
-  useEffect(() => {
-    if (!activeWorkspaceId && workspacesQuery.data?.length) {
-      setActiveWorkspaceId(workspacesQuery.data[0].id);
-    }
-  }, [activeWorkspaceId, workspacesQuery.data, setActiveWorkspaceId]);
-
-  const activeWorkspace = workspacesQuery.data?.find((w) => w.id === activeWorkspaceId);
-  const activeWorkspaceSlug = activeWorkspace?.slug;
-
   const channelsQuery = useQuery({
-    queryKey: ["channels", activeWorkspaceSlug],
-    queryFn: () => apiClient.listChannels(activeWorkspaceSlug!),
-    enabled: Boolean(activeWorkspaceSlug),
+    queryKey: channelsQueryKey(workspaceSlug),
+    queryFn: () => apiClient.listChannels(workspaceSlug!, accessToken!),
+    enabled: Boolean(workspaceSlug && accessToken),
   });
 
   const membersQuery = useQuery({
-    queryKey: ["members", activeWorkspaceSlug],
-    queryFn: () => apiClient.listMembers(activeWorkspaceSlug!),
-    enabled: Boolean(activeWorkspaceSlug),
+    queryKey: ["members", workspaceSlug],
+    queryFn: () => apiClient.listMembers(workspaceSlug!, accessToken!),
+    enabled: Boolean(workspaceSlug && accessToken),
   });
 
   useEffect(() => {
@@ -61,38 +123,96 @@ export function App() {
     }
   }, [activeChannelId, channelsQuery.data, setActiveChannelId]);
 
-  useEffect(() => {
-    if (!activeUserId && membersQuery.data?.length) {
-      setActiveUserId(membersQuery.data[0].user_id);
-    }
-  }, [activeUserId, membersQuery.data, setActiveUserId]);
-
-  const messagesQuery = useQuery({
-    queryKey: ["messages", activeWorkspaceSlug, activeChannelId],
-    queryFn: () => apiClient.listMessages(activeWorkspaceSlug!, activeChannelId!),
-    enabled: Boolean(activeWorkspaceSlug && activeChannelId),
+  const messagesQuery = useQuery<MessagePageCache>({
+    queryKey: messagesQueryKey(workspaceSlug, activeChannelId),
+    queryFn: async () => {
+      const res = await apiClient.listMessages(workspaceSlug!, accessToken!, activeChannelId!, {
+        limit: 50,
+      });
+      const chronological = sortMessagesChronologically(
+        res.items.map((m) => ({ ...m, client_status: "sent" as const }))
+      );
+      return {
+        items: chronological,
+        has_more: res.has_more,
+        next_cursor: res.next_cursor,
+      };
+    },
+    enabled: Boolean(workspaceSlug && accessToken && activeChannelId),
   });
 
-  useWorkspaceSocket(activeWorkspaceId, (frame: ServerWSFrame) => {
-    if (frame.type === "message.created") {
-      queryClient.invalidateQueries({
-        queryKey: ["messages", activeWorkspaceSlug, frame.message.channel_id],
+  const threadQuery = useQuery<MessagePageCache>({
+    queryKey: threadQueryKey(workspaceSlug, activeChannelId, activeThreadRootId),
+    queryFn: async () => {
+      const res = await apiClient.listMessages(workspaceSlug!, accessToken!, activeChannelId!, {
+        limit: 50,
+        threadRootId: activeThreadRootId!,
       });
-    }
+      return {
+        items: sortMessagesChronologically(
+          res.items.map((m) => ({ ...m, client_status: "sent" as const }))
+        ),
+        has_more: res.has_more,
+        next_cursor: res.next_cursor,
+      };
+    },
+    enabled: Boolean(workspaceSlug && accessToken && activeChannelId && activeThreadRootId),
   });
 
-  const sendMessageMutation = useMutation({
-    mutationFn: (text: string) =>
-      apiClient.sendMessage(activeWorkspaceSlug!, activeChannelId!, {
-        text,
-      }),
-    onSuccess: () => {
-      setDraft("");
-      queryClient.invalidateQueries({
-        queryKey: ["messages", activeWorkspaceSlug, activeChannelId],
-      });
+  const clearAckTimer = useCallback((clientMsgId: string) => {
+    const timer = pendingAckTimers.current.get(clientMsgId);
+    if (timer !== undefined) {
+      window.clearTimeout(timer);
+      pendingAckTimers.current.delete(clientMsgId);
+    }
+  }, []);
+
+  const socketClient = useRealtimeSync(queryClient, {
+    accessToken,
+    workspaceSlug,
+    activeChannelId,
+    currentUserId: currentUser?.id ?? null,
+    onAck: (clientMsgId, ok, err) => {
+      clearAckTimer(clientMsgId);
+      if (!ok && workspaceSlug && activeChannelId) {
+        updateOptimisticStatus(queryClient, workspaceSlug, activeChannelId, clientMsgId, "failed", {
+          errorMessage: err ?? "Delivery failed",
+        });
+      }
     },
   });
+
+  // Seed last_seq into WebSocket client after initial REST load
+  useEffect(() => {
+    if (!socketClient || !activeChannelId || !messagesQuery.data?.items.length) return;
+    const maxSeq = messagesQuery.data.items.reduce(
+      (max, m) => (m.seq > max ? m.seq : max),
+      0
+    );
+    if (maxSeq > 0) {
+      socketClient.seedChannelLastSeq(activeChannelId, maxSeq);
+    }
+  }, [socketClient, activeChannelId, messagesQuery.data?.items]);
+
+  // Mark channel read when opening or receiving new messages while active
+  useEffect(() => {
+    if (!workspaceSlug || !accessToken || !activeChannelId) return;
+    const ch = channelsQuery.data?.find((c) => c.id === activeChannelId);
+    if (ch && ch.is_member && ch.unread_count > 0) {
+      void apiClient
+        .markChannelRead(workspaceSlug, accessToken, activeChannelId, ch.last_seq)
+        .then(() => {
+          queryClient.setQueryData(
+            channelsQueryKey(workspaceSlug),
+            (prev: typeof channelsQuery.data) =>
+              prev?.map((item) =>
+                item.id === activeChannelId ? { ...item, unread_count: 0 } : item
+              )
+          );
+        })
+        .catch(() => {});
+    }
+  }, [workspaceSlug, accessToken, activeChannelId, channelsQuery.data, queryClient]);
 
   const membersByUserId = useMemo(() => {
     const map = new Map<string, WorkspaceMemberDTO>();
@@ -102,99 +222,528 @@ export function App() {
     return map;
   }, [membersQuery.data]);
 
+  const activeWorkspace = workspacesQuery.data?.find((w) => w.id === activeWorkspaceId);
   const activeChannel = channelsQuery.data?.find((c) => c.id === activeChannelId);
 
-  const handleSubmit = (e: FormEvent) => {
+  const rootMessageForThread = useMemo(
+    () => messagesQuery.data?.items.find((m) => m.id === activeThreadRootId),
+    [messagesQuery.data?.items, activeThreadRootId]
+  );
+
+  const dispatchOptimisticMessage = useCallback(
+    async (
+      text: string,
+      options?: { existingClientMsgId?: string; threadRootId?: string | null }
+    ) => {
+      if (!workspaceSlug || !accessToken || !activeChannelId || !currentUser) return;
+
+      const clientMsgId = options?.existingClientMsgId ?? crypto.randomUUID();
+      const threadRootId = options?.threadRootId ?? null;
+
+      if (options?.existingClientMsgId) {
+        updateOptimisticStatus(
+          queryClient,
+          workspaceSlug,
+          activeChannelId,
+          clientMsgId,
+          "sending",
+          { threadRootId }
+        );
+      } else {
+        const optimistic: ClientMessage = {
+          id: `optimistic:${clientMsgId}`,
+          workspace_id: activeWorkspaceId ?? "",
+          channel_id: activeChannelId,
+          seq: 0,
+          author_id: currentUser.id,
+          text,
+          client_msg_id: clientMsgId,
+          thread_root_id: threadRootId,
+          reply_count: 0,
+          attachments: [],
+          reactions: {},
+          schema_version: 1,
+          created_at: new Date().toISOString(),
+          client_status: "sending",
+        };
+        upsertOptimisticMessage(queryClient, workspaceSlug, activeChannelId, optimistic);
+      }
+
+      const sentViaWs =
+        socketClient?.sendFrame({
+          type: "message.send",
+          channel_id: activeChannelId,
+          text,
+          client_msg_id: clientMsgId,
+          thread_root_id: threadRootId,
+        }) ?? false;
+
+      if (sentViaWs) {
+        const timeoutId = window.setTimeout(() => {
+          pendingAckTimers.current.delete(clientMsgId);
+          updateOptimisticStatus(
+            queryClient,
+            workspaceSlug,
+            activeChannelId,
+            clientMsgId,
+            "failed",
+            {
+              errorMessage: "Timed out waiting for server confirmation",
+              threadRootId,
+            }
+          );
+          announceAlert("Message failed to send. Press Retry to resend.");
+        }, 8000);
+        pendingAckTimers.current.set(clientMsgId, timeoutId);
+        return;
+      }
+
+      try {
+        const confirmed = await apiClient.sendMessage(
+          workspaceSlug,
+          accessToken,
+          activeChannelId,
+          {
+            text,
+            client_msg_id: clientMsgId,
+            thread_root_id: threadRootId,
+          }
+        );
+        upsertOptimisticMessage(queryClient, workspaceSlug, activeChannelId, {
+          ...confirmed,
+          client_status: "sent",
+        });
+      } catch (err) {
+        const msg = err instanceof ApiError ? err.message : "Unable to reach server";
+        updateOptimisticStatus(
+          queryClient,
+          workspaceSlug,
+          activeChannelId,
+          clientMsgId,
+          "failed",
+          { errorMessage: msg, threadRootId }
+        );
+        announceAlert(`Message failed to send: ${msg}`);
+      }
+    },
+    [
+      workspaceSlug,
+      accessToken,
+      activeChannelId,
+      activeWorkspaceId,
+      currentUser,
+      queryClient,
+      socketClient,
+      announceAlert,
+    ]
+  );
+
+  const handleSubmitMessage = (e: FormEvent) => {
     e.preventDefault();
     const trimmed = draft.trim();
-    if (!trimmed || !activeWorkspaceSlug || !activeChannelId) return;
-    sendMessageMutation.mutate(trimmed);
+    if (!trimmed || !activeChannelId) return;
+    setDraft("");
+    if (typingTimeoutRef.current !== null) {
+      window.clearTimeout(typingTimeoutRef.current);
+      typingTimeoutRef.current = null;
+    }
+    socketClient?.sendFrame({ type: "typing.stop", channel_id: activeChannelId });
+    void dispatchOptimisticMessage(trimmed);
   };
 
-  return (
-    <div className="app-shell">
-      <aside className="workspace-rail" aria-label="Workspaces">
-        {(workspacesQuery.data ?? []).map((ws) => (
-          <button
-            key={ws.id}
-            type="button"
-            className={`workspace-pill ${ws.id === activeWorkspaceId ? "active" : ""}`}
-            onClick={() => setActiveWorkspaceId(ws.id)}
-            title={ws.name}
-          >
-            {ws.name.slice(0, 2).toUpperCase()}
-          </button>
-        ))}
-      </aside>
+  const handleDraftChange = (val: string) => {
+    setDraft(val);
+    if (!activeChannelId || !socketClient) return;
+    socketClient.sendFrame({ type: "typing.start", channel_id: activeChannelId });
+    if (typingTimeoutRef.current !== null) {
+      window.clearTimeout(typingTimeoutRef.current);
+    }
+    typingTimeoutRef.current = window.setTimeout(() => {
+      socketClient.sendFrame({ type: "typing.stop", channel_id: activeChannelId });
+    }, 2000);
+  };
 
-      <aside className="sidebar">
-        <div className="sidebar-header">
-          <span>{activeWorkspace?.name ?? "Connect"}</span>
-        </div>
-        <div className="sidebar-section">
-          <div className="sidebar-label">Channels</div>
-          {(channelsQuery.data ?? []).map((ch) => (
-            <button
-              key={ch.id}
-              type="button"
-              className={`channel-item ${ch.id === activeChannelId ? "active" : ""}`}
-              onClick={() => setActiveChannelId(ch.id)}
-            >
-              <span>{ch.is_private ? "🔒" : "#"}</span>
-              <span>{ch.name}</span>
-            </button>
-          ))}
-        </div>
-      </aside>
+  const handleLoadOlder = async () => {
+    if (
+      !workspaceSlug ||
+      !accessToken ||
+      !activeChannelId ||
+      !messagesQuery.data?.next_cursor ||
+      loadingOlder
+    ) {
+      return;
+    }
+    setLoadingOlder(true);
+    try {
+      const older = await apiClient.listMessages(workspaceSlug, accessToken, activeChannelId, {
+        beforeId: messagesQuery.data.next_cursor,
+        limit: 50,
+      });
+      prependOlderMessagesToCache(
+        queryClient,
+        workspaceSlug,
+        activeChannelId,
+        older.items,
+        older.has_more,
+        older.next_cursor
+      );
+    } finally {
+      setLoadingOlder(false);
+    }
+  };
 
-      <main className="main-pane">
-        <header className="main-header">
-          <div>
-            <span className="header-title">
-              {activeChannel ? `${activeChannel.is_private ? "🔒" : "#"} ${activeChannel.name}` : "Select a channel"}
-            </span>
-            {activeChannel?.topic && (
-              <span className="header-topic">{activeChannel.topic}</span>
-            )}
+  const handleSwitchWorkspace = async (targetSlug: string) => {
+    if (targetSlug === workspaceSlug) return;
+    try {
+      const res = await apiClient.refresh(targetSlug);
+      setSession({
+        accessToken: res.access_token,
+        workspaceSlug: targetSlug,
+        workspaceId: res.membership.workspace_id,
+        user: res.user,
+        membership: res.membership,
+      });
+    } catch {
+      clearSession();
+      useAppStore.getState().setWorkspaceSlug(targetSlug);
+    }
+  };
+
+  const handleJoinActiveChannel = async () => {
+    if (!workspaceSlug || !accessToken || !activeChannelId) return;
+    await apiClient.joinChannel(workspaceSlug, accessToken, activeChannelId);
+    await channelsQuery.refetch();
+  };
+
+  const handleLogout = async () => {
+    try {
+      await apiClient.logout(workspaceSlug ?? undefined);
+    } finally {
+      clearSession();
+    }
+  };
+
+  if (bootstrappingSession) {
+    return (
+      <div className="auth-page">
+        <div className="auth-card" aria-label="Restoring session">
+          <div className="skeleton-stack">
+            <div className="skeleton-line skeleton-author" />
+            <div className="skeleton-line skeleton-text" />
+            <div className="skeleton-line skeleton-text short" />
           </div>
-          <select
-            className="theme-select"
-            value={theme}
-            onChange={(e) => setTheme(e.target.value as ThemeMode)}
-            aria-label="Theme"
-          >
-            <option value="system">Theme: System</option>
-            <option value="light">Theme: Light</option>
-            <option value="dark">Theme: Dark</option>
-          </select>
+        </div>
+      </div>
+    );
+  }
+
+  if (!accessToken || !workspaceSlug || !currentUser) {
+    return (
+      <>
+        <a href="#main-content" className="skip-link">
+          Skip to main content
+        </a>
+        <AuthScreen
+          workspaces={workspacesQuery.data ?? []}
+          workspacesLoading={workspacesQuery.isLoading}
+          workspacesError={workspacesQuery.error instanceof Error ? workspacesQuery.error.message : null}
+          onRetryWorkspaces={() => void workspacesQuery.refetch()}
+        />
+      </>
+    );
+  }
+
+  const typingUserIds = activeChannelId ? typingByChannel[activeChannelId] ?? [] : [];
+  const typingNames = typingUserIds.map(
+    (uid) => membersByUserId.get(uid)?.user?.display_name ?? "Someone"
+  );
+
+  return (
+    <div
+      className={`app-shell ${isSidebarOpen ? "sidebar-open" : "sidebar-collapsed"} ${
+        activeThreadRootId ? "thread-open" : ""
+      } ${isMobileDrawerOpen ? "mobile-drawer-open" : ""}`}
+    >
+      <a href="#main-content" className="skip-link">
+        Skip to main content
+      </a>
+
+      {/* ARIA live regions for screen readers */}
+      <div className="sr-only" aria-live="polite" aria-atomic="true">
+        {liveAnnouncement}
+      </div>
+      <div className="sr-only" aria-live="assertive" aria-atomic="true">
+        {alertAnnouncement}
+      </div>
+
+      {isMobileDrawerOpen && (
+        <div
+          className="mobile-drawer-backdrop"
+          aria-hidden="true"
+          onClick={() => setMobileDrawerOpen(false)}
+        />
+      )}
+
+      <div className="nav-drawer-cluster">
+        <aside className="workspace-rail" aria-label="Workspaces">
+          {workspacesQuery.isLoading ? (
+            <div className="skeleton-rail" aria-label="Loading workspaces">
+              <div className="skeleton-pill" />
+              <div className="skeleton-pill" />
+            </div>
+          ) : workspacesQuery.error ? (
+            <button
+              type="button"
+              className="workspace-pill"
+              onClick={() => void workspacesQuery.refetch()}
+              title="Retry loading workspaces"
+            >
+              ↻
+            </button>
+          ) : (
+            (workspacesQuery.data ?? []).map((ws) => (
+              <button
+                key={ws.id}
+                type="button"
+                className={`workspace-pill ${ws.slug === workspaceSlug ? "active" : ""}`}
+                onClick={() => void handleSwitchWorkspace(ws.slug)}
+                title={`${ws.name} (${ws.slug})`}
+                aria-label={`Switch to ${ws.name}`}
+              >
+                {ws.name.slice(0, 2).toUpperCase()}
+              </button>
+            ))
+          )}
+        </aside>
+
+        <Sidebar
+          workspaceName={activeWorkspace?.name ?? workspaceSlug}
+          workspaceRole={currentMembership?.role}
+          channels={channelsQuery.data ?? []}
+          members={membersQuery.data ?? []}
+          activeChannelId={activeChannelId}
+          isLoading={channelsQuery.isLoading}
+          error={channelsQuery.error instanceof Error ? channelsQuery.error.message : null}
+          onRetry={() => void channelsQuery.refetch()}
+          onSelectChannel={(id) => setActiveChannelId(id)}
+          onOpenCreateChannel={() => setCreateChannelOpen(true)}
+          onOpenInvite={() => setInviteModalOpen(true)}
+          onLogout={() => void handleLogout()}
+        />
+      </div>
+
+      <main
+        id="main-content"
+        className={`main-pane ${mobileTab === "thread" && activeThreadRootId ? "mobile-hidden" : ""}`}
+        tabIndex={-1}
+      >
+        <header className="main-header">
+          <div className="header-left">
+            <button
+              type="button"
+              className="icon-button desktop-only-btn"
+              onClick={toggleSidebar}
+              aria-label={isSidebarOpen ? "Collapse sidebar" : "Expand sidebar"}
+              aria-expanded={isSidebarOpen}
+            >
+              ☰
+            </button>
+            <button
+              type="button"
+              className="icon-button mobile-only-btn"
+              onClick={() => setMobileDrawerOpen(!isMobileDrawerOpen)}
+              aria-label="Open workspace navigation"
+              aria-expanded={isMobileDrawerOpen}
+            >
+              ☰
+            </button>
+            <div className="header-title-group">
+              <span className="header-title">
+                {activeChannel
+                  ? `${activeChannel.is_private ? "🔒" : "#"} ${activeChannel.name}`
+                  : "Select a channel"}
+              </span>
+              {activeChannel?.topic && (
+                <span className="header-topic">{activeChannel.topic}</span>
+              )}
+            </div>
+          </div>
+
+          <div className="header-right">
+            <span className={`ws-status-pill status-${wsStatus}`} title={`WebSocket: ${wsStatus}`}>
+              <span className="ws-status-dot" aria-hidden="true" />
+              {wsStatus === "connected"
+                ? "Live"
+                : wsStatus === "reconnecting"
+                  ? "Reconnecting…"
+                  : wsStatus === "connecting"
+                    ? "Connecting…"
+                    : "Offline"}
+            </span>
+            <select
+              className="theme-select"
+              value={theme}
+              onChange={(e) => setTheme(e.target.value as ThemeMode)}
+              aria-label="Color theme"
+            >
+              <option value="system">System</option>
+              <option value="light">Light</option>
+              <option value="dark">Dark</option>
+            </select>
+          </div>
         </header>
+
+        {activeChannel && !activeChannel.is_member && activeChannel.channel_type === "public" && (
+          <div className="join-banner">
+            <span>You are previewing #{activeChannel.name}.</span>
+            <button type="button" className="btn-primary" onClick={() => void handleJoinActiveChannel()}>
+              Join channel
+            </button>
+          </div>
+        )}
 
         <MessageList
           messages={messagesQuery.data?.items ?? []}
           membersByUserId={membersByUserId}
+          isLoading={messagesQuery.isLoading}
+          error={messagesQuery.error instanceof Error ? messagesQuery.error.message : null}
+          hasMore={Boolean(messagesQuery.data?.has_more)}
+          loadingMore={loadingOlder}
+          channelName={activeChannel?.name}
+          onRetryLoad={() => void messagesQuery.refetch()}
+          onLoadOlder={() => void handleLoadOlder()}
+          onRetryMessage={(msg) =>
+            void dispatchOptimisticMessage(msg.text, {
+              existingClientMsgId: msg.client_msg_id ?? undefined,
+            })
+          }
+          onDismissFailed={(msg) => {
+            if (msg.client_msg_id && workspaceSlug && activeChannelId) {
+              removeOptimisticMessage(queryClient, workspaceSlug, activeChannelId, msg.client_msg_id);
+            }
+          }}
+          onOpenThread={(messageId) => setActiveThreadRootId(messageId)}
         />
 
+        <div className="typing-indicator" aria-live="polite">
+          {typingNames.length > 0 && `${typingNames.join(", ")} typing…`}
+        </div>
+
         <div className="composer">
-          <form className="composer-form" onSubmit={handleSubmit}>
+          <form className="composer-form" onSubmit={handleSubmitMessage}>
             <input
               className="composer-input"
               placeholder={
                 activeChannel ? `Message #${activeChannel.name}` : "Select a channel..."
               }
               value={draft}
-              onChange={(e) => setDraft(e.target.value)}
-              disabled={!activeChannelId || sendMessageMutation.isPending}
+              onChange={(e) => handleDraftChange(e.target.value)}
+              disabled={!activeChannelId}
+              aria-label={activeChannel ? `Message ${activeChannel.name}` : "Message composer"}
             />
             <button
               className="composer-button"
               type="submit"
-              disabled={!draft.trim() || !activeChannelId || sendMessageMutation.isPending}
+              disabled={!draft.trim() || !activeChannelId}
             >
               Send
             </button>
           </form>
         </div>
       </main>
+
+      {activeThreadRootId && (
+        <ThreadPanel
+          rootMessage={rootMessageForThread}
+          replies={threadQuery.data?.items ?? []}
+          membersByUserId={membersByUserId}
+          isLoading={threadQuery.isLoading}
+          error={threadQuery.error instanceof Error ? threadQuery.error.message : null}
+          onRetryLoad={() => void threadQuery.refetch()}
+          onClose={() => {
+            setActiveThreadRootId(null);
+            setMobileTab("messages");
+          }}
+          onSendReply={(text) =>
+            void dispatchOptimisticMessage(text, { threadRootId: activeThreadRootId })
+          }
+          onRetryReply={(msg) =>
+            void dispatchOptimisticMessage(msg.text, {
+              existingClientMsgId: msg.client_msg_id ?? undefined,
+              threadRootId: activeThreadRootId,
+            })
+          }
+          onDismissFailed={(msg) => {
+            if (msg.client_msg_id && workspaceSlug && activeChannelId) {
+              removeOptimisticMessage(
+                queryClient,
+                workspaceSlug,
+                activeChannelId,
+                msg.client_msg_id,
+                activeThreadRootId
+              );
+            }
+          }}
+        />
+      )}
+
+      {/* Mobile bottom navigation bar */}
+      <nav className="mobile-bottom-nav" aria-label="Mobile navigation">
+        <button
+          type="button"
+          className={`mobile-nav-btn ${isMobileDrawerOpen ? "active" : ""}`}
+          onClick={() => {
+            setMobileDrawerOpen(true);
+            setMobileTab("channels");
+          }}
+        >
+          Channels
+        </button>
+        <button
+          type="button"
+          className={`mobile-nav-btn ${!isMobileDrawerOpen && mobileTab === "messages" ? "active" : ""}`}
+          onClick={() => {
+            setMobileDrawerOpen(false);
+            setMobileTab("messages");
+          }}
+        >
+          Messages
+        </button>
+        <button
+          type="button"
+          className={`mobile-nav-btn ${mobileTab === "thread" ? "active" : ""}`}
+          disabled={!activeThreadRootId}
+          onClick={() => {
+            setMobileDrawerOpen(false);
+            setMobileTab("thread");
+          }}
+        >
+          Thread
+        </button>
+      </nav>
+
+      <CreateChannelModal
+        open={createChannelOpen}
+        onClose={() => setCreateChannelOpen(false)}
+        onSubmit={async (payload: {
+          name: string;
+          topic?: string;
+          channel_type: ChannelType;
+        }) => {
+          const created = await apiClient.createChannel(workspaceSlug, accessToken, payload);
+          await channelsQuery.refetch();
+          setActiveChannelId(created.id);
+        }}
+      />
+
+      <InviteModal
+        open={inviteModalOpen}
+        workspaceSlug={workspaceSlug}
+        onClose={() => setInviteModalOpen(false)}
+        onCreateInvite={(role: WorkspaceRole) =>
+          apiClient.createInvite(workspaceSlug, accessToken, { role })
+        }
+      />
     </div>
   );
 }
