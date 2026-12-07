@@ -19,6 +19,7 @@ def test_app_registers_expected_routes() -> None:
     assert "/api/v1/channels" in openapi_paths
     assert "/api/v1/channels/{channel_id}/join" in openapi_paths
     assert "/api/v1/channels/{channel_id}/read" in openapi_paths
+    assert "/api/search" in openapi_paths
     assert "/api/v1/presence" in openapi_paths
     assert "/api/v1/uploads/presign" in openapi_paths
     assert "/api/v1/notifications" in openapi_paths

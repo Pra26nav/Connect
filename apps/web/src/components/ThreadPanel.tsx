@@ -1,6 +1,7 @@
 import { FormEvent, lazy, Suspense, useState } from "react";
 import type { WorkspaceMemberDTO } from "@connect/shared-types";
 import type { ClientMessage } from "../lib/cache";
+import { MarkdownText } from "./MarkdownText";
 
 const EmojiPicker = lazy(() => import("./EmojiPicker"));
 
@@ -157,7 +158,7 @@ export function ThreadPanel({
                       {isDeleted ? (
                         <span className="message-deleted-body">This message was deleted.</span>
                       ) : (
-                        reply.text
+                        <MarkdownText text={reply.text} />
                       )}
                     </div>
                     {reactionEntries.length > 0 && !isDeleted && (

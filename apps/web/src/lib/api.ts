@@ -16,6 +16,7 @@ import type {
   PresignUploadResponse,
   ReactionToggleResponse,
   RegisterRequest,
+  SearchResponse,
   WorkspaceDTO,
   WorkspaceMemberDTO,
 } from "@connect/shared-types";
@@ -269,6 +270,19 @@ export const apiClient = {
       accessToken,
       init: { method: "POST" },
     }),
+
+  searchMessages: (
+    workspaceSlug: string,
+    accessToken: string,
+    query: string,
+    limit = 20
+  ) => {
+    const params = new URLSearchParams({ q: query, limit: String(limit) });
+    return request<SearchResponse>(`/api/search?${params.toString()}`, {
+      workspaceSlug,
+      accessToken,
+    });
+  },
 
   createInvite: (workspaceSlug: string, accessToken: string, payload: CreateInviteRequest) =>
     request<InviteDTO>("/api/v1/invites", {

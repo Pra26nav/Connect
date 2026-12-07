@@ -228,6 +228,27 @@ class AuditEventOut(BaseModel):
     details: dict[str, Any] = Field(default_factory=dict)
 
 
+class SearchHitOut(BaseModel):
+    id: str
+    workspace_id: str
+    channel_id: str
+    channel_slug: str | None = None
+    seq: int
+    author_id: str
+    author_username: str | None = None
+    text: str
+    highlighted_text: str | None = None
+    thread_root_id: str | None = None
+    created_at: datetime
+
+
+class SearchOut(BaseModel):
+    query: str
+    hits: list[SearchHitOut]
+    total: int
+    filter_applied: str
+
+
 class HealthOut(BaseModel):
     status: Literal["ok", "degraded"]
     mongodb: Literal["ok", "error"]

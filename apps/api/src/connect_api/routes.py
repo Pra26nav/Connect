@@ -62,11 +62,13 @@ from connect_api.schemas import (
     PresignUploadOut,
     ReactionToggleOut,
     RegisterRequest,
+    SearchOut,
     ToggleReactionIn,
     UpdateMessageIn,
     UserOut,
     WorkspaceOut,
 )
+from connect_api.search import search_workspace_messages
 from connect_api.security import (
     Permission,
     create_access_token,
@@ -863,6 +865,18 @@ async def list_audit_events(
     ]
 
 
+@router.get("/api/search", response_model=SearchOut, tags=["search"])
+async def search_messages_endpoint(
+    q: str = Query(default="", max_length=300),
+    limit: int = Query(default=20, ge=1, le=50),
+    auth: AuthContext = Depends(rate_limit("search", capacity=30, refill_per_second=1.0)),
+) -> SearchOut:
+    try:
+        return await search_workspace_messages(auth=auth, raw_query=q, limit=limit)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+
 @router.get("/api/v1/presence", response_model=PresenceOut, tags=["presence"])
 async def get_workspace_presence(
     auth: AuthContext = Depends(get_current_auth),
@@ -1001,6 +1015,12 @@ async def update_message(
             "message": out.model_dump(mode="json"),
         },
     )
+    if clients.arq_pool is not None:
+        await clients.arq_pool.enqueue_job(
+            "index_message_in_search",
+            auth.workspace_id,
+            message_id,
+        )
     return out
 
 
@@ -1056,6 +1076,12 @@ async def delete_message(
         ip_address=request.client.host if request.client else None,
         details={"channel_id": channel_id},
     )
+    if clients.arq_pool is not None:
+        await clients.arq_pool.enqueue_job(
+            "index_message_in_search",
+            auth.workspace_id,
+            message_id,
+        )
 
 
 @router.post(

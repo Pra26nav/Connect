@@ -3,6 +3,7 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import type { PresenceStatus, WorkspaceMemberDTO, WorkspaceRole } from "@connect/shared-types";
 import type { ClientMessage } from "../lib/cache";
 import { LazyImage } from "./LazyImage";
+import { MarkdownText } from "./MarkdownText";
 
 const EmojiPicker = lazy(() => import("./EmojiPicker"));
 
@@ -321,7 +322,9 @@ export function MessageList({
                     </div>
                   </form>
                 ) : (
-                  <div className="message-body">{message.text}</div>
+                  <div className="message-body">
+                    <MarkdownText text={message.text} />
+                  </div>
                 )}
 
                 {!isDeleted && message.attachments && message.attachments.length > 0 && (

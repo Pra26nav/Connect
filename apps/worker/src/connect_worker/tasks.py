@@ -5,17 +5,40 @@ from typing import Any
 
 import httpx
 import orjson
+from beanie import PydanticObjectId
 from connect_api.config import get_settings
 from connect_api.db import clients
-from connect_api.models import Message, Notification, User
+from connect_api.models import Channel, Message, Notification, User
+from connect_api.search import FILTERABLE_ATTRIBUTES, MEILI_MESSAGES_INDEX, SORTABLE_ATTRIBUTES
 from connect_api.ws.pubsub import room_key
 from tenant_core import TenantScopedRepository
 
 from connect_worker.unfurl import SSRFBlockedError, fetch_unfurl_metadata
 
 logger = logging.getLogger(__name__)
+channel_repo = TenantScopedRepository(Channel)
 message_repo = TenantScopedRepository(Message)
 notification_repo = TenantScopedRepository(Notification)
+_meili_settings_synced = False
+
+
+async def _ensure_meili_settings(
+    http_client: httpx.AsyncClient, meili_url: str, master_key: str
+) -> None:
+    global _meili_settings_synced
+    if _meili_settings_synced:
+        return
+    headers = {"Authorization": f"Bearer {master_key}"}
+    await http_client.patch(
+        f"{meili_url}/indexes/{MEILI_MESSAGES_INDEX}/settings",
+        headers=headers,
+        json={
+            "filterableAttributes": FILTERABLE_ATTRIBUTES,
+            "sortableAttributes": SORTABLE_ATTRIBUTES,
+        },
+        timeout=5.0,
+    )
+    _meili_settings_synced = True
 
 
 async def index_message_in_search(
@@ -29,23 +52,38 @@ async def index_message_in_search(
 
     settings = get_settings()
     http_client: httpx.AsyncClient | None = ctx.get("http_client")
+    if http_client is None:
+        return {"indexed": False, "reason": "no_http_client"}
+
+    channel = await channel_repo.get_by_id(workspace_id, message.channel_id)
+    author = None
+    try:
+        author = await User.get(PydanticObjectId(message.author_id))
+    except Exception:
+        author = None
+
+    await _ensure_meili_settings(
+        http_client, settings.meilisearch_url, settings.meilisearch_master_key
+    )
+
     doc = {
         "id": str(message.id),
         "workspace_id": message.workspace_id,
         "channel_id": message.channel_id,
+        "channel_slug": channel.slug if channel is not None else None,
         "seq": message.seq,
         "author_id": message.author_id,
+        "author_username": author.username if author is not None else None,
         "text": message.text,
+        "thread_root_id": message.thread_root_id,
+        "is_deleted": message.is_deleted,
         "created_at": message.created_at.isoformat(),
+        "created_at_ts": int(message.created_at.timestamp()),
     }
 
-    if http_client is None:
-        return {"indexed": False, "reason": "no_http_client"}
-
     headers = {"Authorization": f"Bearer {settings.meilisearch_master_key}"}
-    index_uid = f"messages_{workspace_id}"
     resp = await http_client.post(
-        f"{settings.meilisearch_url}/indexes/{index_uid}/documents",
+        f"{settings.meilisearch_url}/indexes/{MEILI_MESSAGES_INDEX}/documents",
         headers=headers,
         json=[doc],
         timeout=10.0,

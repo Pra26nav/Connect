@@ -2,7 +2,6 @@ import {
   ChangeEvent,
   DragEvent,
   FormEvent,
-  KeyboardEvent,
   useCallback,
   useEffect,
   useMemo,
@@ -35,9 +34,12 @@ import {
 import { useRealtimeSync } from "./lib/ws";
 import { useAppStore, type ThemeMode } from "./stores/appStore";
 import { AuthScreen } from "./components/AuthScreen";
+import { CommandPalette } from "./components/CommandPalette";
 import { CreateChannelModal } from "./components/CreateChannelModal";
 import { InviteModal } from "./components/InviteModal";
 import { MessageList } from "./components/MessageList";
+import { RichComposer } from "./components/RichComposer";
+import { ShortcutsModal } from "./components/ShortcutsModal";
 import { Sidebar } from "./components/Sidebar";
 import { ThreadPanel } from "./components/ThreadPanel";
 
@@ -79,6 +81,8 @@ export function App() {
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [createChannelOpen, setCreateChannelOpen] = useState(false);
   const [inviteModalOpen, setInviteModalOpen] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [isDragOver, setIsDragOver] = useState(false);
   const [uploads, setUploads] = useState<
     Array<{
@@ -104,6 +108,35 @@ export function App() {
       root.setAttribute("data-theme", theme);
     }
   }, [theme]);
+
+  // Global Cmd/Ctrl+K (Command Palette) & ? (Keyboard Shortcuts)
+  useEffect(() => {
+    const handleGlobalKey = (event: globalThis.KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+        if (accessToken) {
+          event.preventDefault();
+          setPaletteOpen((prev) => !prev);
+        }
+        return;
+      }
+
+      if (event.key === "?" && !event.metaKey && !event.ctrlKey) {
+        const target = event.target as HTMLElement | null;
+        const tag = target?.tagName.toLowerCase();
+        const isTyping =
+          tag === "input" ||
+          tag === "textarea" ||
+          tag === "select" ||
+          Boolean(target?.isContentEditable);
+        if (!isTyping && accessToken) {
+          event.preventDefault();
+          setShortcutsOpen((prev) => !prev);
+        }
+      }
+    };
+    window.addEventListener("keydown", handleGlobalKey);
+    return () => window.removeEventListener("keydown", handleGlobalKey);
+  }, [accessToken]);
 
   // Attempt silent refresh from httpOnly cookie if workspaceSlug is persisted
   useEffect(() => {
@@ -506,21 +539,19 @@ export function App() {
     }, 3000);
   };
 
-  const handleComposerKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === "ArrowUp" && draft === "" && currentUser) {
-      const items = messagesQuery.data?.items ?? [];
-      for (let i = items.length - 1; i >= 0; i -= 1) {
-        const msg = items[i];
-        if (
-          msg.author_id === currentUser.id &&
-          !msg.is_deleted &&
-          msg.client_status !== "sending" &&
-          msg.client_status !== "failed"
-        ) {
-          e.preventDefault();
-          setEditingMessageId(msg.id);
-          return;
-        }
+  const handleComposerArrowUpEmpty = () => {
+    if (!currentUser) return;
+    const items = messagesQuery.data?.items ?? [];
+    for (let i = items.length - 1; i >= 0; i -= 1) {
+      const msg = items[i];
+      if (
+        msg.author_id === currentUser.id &&
+        !msg.is_deleted &&
+        msg.client_status !== "sending" &&
+        msg.client_status !== "failed"
+      ) {
+        setEditingMessageId(msg.id);
+        return;
       }
     }
   };
@@ -796,6 +827,23 @@ export function App() {
           </div>
 
           <div className="header-right">
+            <button
+              type="button"
+              className="btn-secondary"
+              onClick={() => setPaletteOpen(true)}
+              title="Search & jump (Ctrl/Cmd+K)"
+            >
+              🔍 Search <kbd className="kbd-inline">⌘K</kbd>
+            </button>
+            <button
+              type="button"
+              className="icon-button"
+              onClick={() => setShortcutsOpen(true)}
+              title="Keyboard shortcuts (?)"
+              aria-label="Keyboard shortcuts"
+            >
+              ?
+            </button>
             {activeChannel?.is_member && (
               <button
                 type="button"
@@ -910,49 +958,33 @@ export function App() {
             </div>
           )}
 
-          <form className="composer-form" onSubmit={handleSubmitMessage}>
-            <input
-              ref={fileInputRef}
-              type="file"
-              multiple
-              className="sr-only"
-              onChange={handleFileChange}
-              aria-label="Attach files"
-            />
-            <button
-              type="button"
-              className="icon-button"
-              onClick={() => fileInputRef.current?.click()}
-              disabled={!activeChannelId}
-              title="Attach file (or drag and drop)"
-              aria-label="Attach file"
-            >
-              📎
-            </button>
-            <input
-              className="composer-input"
-              placeholder={
-                activeChannel
-                  ? `Message #${activeChannel.name} (or drop files)`
-                  : "Select a channel..."
-              }
-              value={draft}
-              onChange={(e) => handleDraftChange(e.target.value)}
-              onKeyDown={handleComposerKeyDown}
-              disabled={!activeChannelId}
-              aria-label={activeChannel ? `Message ${activeChannel.name}` : "Message composer"}
-            />
-            <button
-              className="composer-button"
-              type="submit"
-              disabled={
-                (!draft.trim() && !uploads.some((u) => u.status === "done")) ||
-                !activeChannelId
-              }
-            >
-              Send
-            </button>
-          </form>
+          <input
+            ref={fileInputRef}
+            type="file"
+            multiple
+            className="sr-only"
+            onChange={handleFileChange}
+            aria-label="Attach files"
+          />
+          <RichComposer
+            value={draft}
+            placeholder={
+              activeChannel
+                ? `Message #${activeChannel.name} (supports Markdown, @mentions, #channels)`
+                : "Select a channel..."
+            }
+            disabled={!activeChannelId}
+            canSend={
+              Boolean(draft.trim() || uploads.some((u) => u.status === "done")) &&
+              Boolean(activeChannelId)
+            }
+            members={membersQuery.data ?? []}
+            channels={channelsQuery.data ?? []}
+            onChange={handleDraftChange}
+            onSubmit={handleSubmitMessage}
+            onArrowUpEmpty={handleComposerArrowUpEmpty}
+            onAttachClick={() => fileInputRef.current?.click()}
+          />
         </div>
       </main>
 
@@ -1049,6 +1081,24 @@ export function App() {
           apiClient.createInvite(workspaceSlug, accessToken, { role })
         }
       />
+
+      <CommandPalette
+        open={paletteOpen}
+        workspaceSlug={workspaceSlug}
+        accessToken={accessToken}
+        channels={channelsQuery.data ?? []}
+        members={membersQuery.data ?? []}
+        onClose={() => setPaletteOpen(false)}
+        onSelectChannel={(channelId) => setActiveChannelId(channelId)}
+        onSelectMessage={(hit) => {
+          setActiveChannelId(hit.channel_id);
+          if (hit.thread_root_id) {
+            setActiveThreadRootId(hit.thread_root_id);
+          }
+        }}
+      />
+
+      <ShortcutsModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
     </div>
   );
 }

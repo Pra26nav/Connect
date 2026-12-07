@@ -231,6 +231,27 @@ export interface NotificationDTO {
   created_at: string;
 }
 
+export interface SearchHitDTO {
+  id: string;
+  workspace_id: string;
+  channel_id: string;
+  channel_slug?: string | null;
+  seq: number;
+  author_id: string;
+  author_username?: string | null;
+  text: string;
+  highlighted_text?: string | null;
+  thread_root_id?: string | null;
+  created_at: string;
+}
+
+export interface SearchResponse {
+  query: string;
+  hits: SearchHitDTO[];
+  total: number;
+  filter_applied: string;
+}
+
 export interface HealthCheckResponse {
   status: "ok" | "degraded";
   mongodb: "ok" | "error";
