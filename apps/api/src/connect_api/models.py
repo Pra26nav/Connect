@@ -1,24 +1,70 @@
+import re
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
 
 from beanie import Document, Granularity, Indexed, TimeSeriesConfig
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from pymongo import ASCENDING, DESCENDING, IndexModel
 from tenant_core import TenantDocument
 
 WorkspaceRole = Literal["owner", "admin", "member", "guest"]
 WorkspacePlan = Literal["free", "pro", "enterprise"]
 ChannelType = Literal["public", "private", "dm", "group_dm"]
+AnalyticsEventType = Literal["message.sent", "reaction.added", "upload.presigned", "channel.joined"]
+
+_HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
 
 
 def utc_now() -> datetime:
     return datetime.now(UTC)
 
 
+def _validate_hex_color(value: str | None) -> str | None:
+    if value is None or value == "":
+        return None
+    cleaned = value.strip()
+    if not _HEX_COLOR_RE.match(cleaned):
+        raise ValueError(f"Invalid hex color: {value!r}; expected #RRGGBB")
+    return cleaned.lower()
+
+
+class WorkspaceTheme(BaseModel):
+    accent_color: str | None = None
+    accent_hover_color: str | None = None
+    sidebar_color: str | None = None
+    sidebar_active_color: str | None = None
+    logo_url: str | None = None
+
+    @field_validator(
+        "accent_color",
+        "accent_hover_color",
+        "sidebar_color",
+        "sidebar_active_color",
+    )
+    @classmethod
+    def check_hex(cls, value: str | None) -> str | None:
+        return _validate_hex_color(value)
+
+    @field_validator("logo_url")
+    @classmethod
+    def check_logo_url(cls, value: str | None) -> str | None:
+        if value is None or value.strip() == "":
+            return None
+        cleaned = value.strip()
+        if not (
+            cleaned.startswith("https://")
+            or cleaned.startswith("http://")
+            or cleaned.startswith("/")
+        ):
+            raise ValueError("logo_url must start with https://, http://, or /")
+        return cleaned
+
+
 class Workspace(Document):
     slug: Annotated[str, Indexed(unique=True)]
     name: str
     plan: WorkspacePlan = "pro"
+    theme: WorkspaceTheme = Field(default_factory=WorkspaceTheme)
     created_at: datetime = Field(default_factory=utc_now)
     updated_at: datetime = Field(default_factory=utc_now)
 
@@ -247,6 +293,50 @@ class MessageChunk(TenantDocument):
         ]
 
 
+class DailyWorkspaceStats(TenantDocument):
+    date: str  # YYYY-MM-DD (UTC)
+    message_count: int = 0
+    reaction_count: int = 0
+    upload_count: int = 0
+    active_user_ids: list[str] = Field(default_factory=list)
+    channel_counts: dict[str, int] = Field(default_factory=dict)
+    hourly_counts: dict[str, int] = Field(default_factory=dict)
+
+    class Settings:
+        name = "analytics_daily"
+        indexes = [
+            IndexModel(
+                [("workspace_id", ASCENDING), ("date", ASCENDING)],
+                unique=True,
+                name="uniq_workspace_analytics_date",
+            ),
+        ]
+
+
+class AnalyticsMeta(BaseModel):
+    workspace_id: str
+    event_type: AnalyticsEventType
+    channel_id: str | None = None
+    actor_id: str
+
+
+class AnalyticsEvent(TenantDocument):
+    occurred_at: datetime = Field(default_factory=utc_now)
+    meta: AnalyticsMeta
+    event_type: AnalyticsEventType
+    channel_id: str | None = None
+    actor_id: str
+
+    class Settings:
+        name = "analytics_events"
+        timeseries = TimeSeriesConfig(
+            time_field="occurred_at",
+            meta_field="meta",
+            granularity=Granularity.minutes,
+            expire_after_seconds=180 * 24 * 60 * 60,
+        )
+
+
 class WorkspaceInvite(TenantDocument):
     code: str
     role: WorkspaceRole = "member"
@@ -336,5 +426,7 @@ ALL_DOCUMENTS: list[type[Document]] = [
     Reaction,
     Notification,
     AuditEvent,
+    DailyWorkspaceStats,
+    AnalyticsEvent,
     WorkspaceInvite,
 ]

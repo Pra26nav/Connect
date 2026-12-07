@@ -1,4 +1,5 @@
 import type {
+  AdminAnalyticsResponse,
   AuthTokenResponse,
   ChannelDTO,
   ChannelMemberDTO,
@@ -20,6 +21,7 @@ import type {
   SearchResponse,
   WorkspaceDTO,
   WorkspaceMemberDTO,
+  WorkspaceThemeDTO,
 } from "@connect/shared-types";
 
 const API_BASE = import.meta.env.VITE_API_URL ?? "http://localhost:8000";
@@ -405,6 +407,26 @@ export const apiClient = {
           handlers.onDone?.();
         }
       },
+    }),
+
+  getWorkspaceTheme: (workspaceSlug: string, accessToken: string) =>
+    request<WorkspaceThemeDTO>("/api/workspace/theme", { workspaceSlug, accessToken }),
+
+  updateWorkspaceTheme: (
+    workspaceSlug: string,
+    accessToken: string,
+    payload: WorkspaceThemeDTO
+  ) =>
+    request<WorkspaceThemeDTO>("/api/workspace/theme", {
+      workspaceSlug,
+      accessToken,
+      init: { method: "PATCH", body: JSON.stringify(payload) },
+    }),
+
+  getAdminAnalytics: (workspaceSlug: string, accessToken: string, days = 14) =>
+    request<AdminAnalyticsResponse>(`/api/admin/analytics?days=${days}`, {
+      workspaceSlug,
+      accessToken,
     }),
 
   createInvite: (workspaceSlug: string, accessToken: string, payload: CreateInviteRequest) =>

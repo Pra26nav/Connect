@@ -3,6 +3,7 @@ import { useEffect, useRef, type ReactNode } from "react";
 interface ModalProps {
   open: boolean;
   title: string;
+  size?: "default" | "wide";
   onClose: () => void;
   children: ReactNode;
 }
@@ -16,7 +17,7 @@ const FOCUSABLE_SELECTOR = [
   '[tabindex]:not([tabindex="-1"])',
 ].join(",");
 
-export function Modal({ open, title, onClose, children }: ModalProps) {
+export function Modal({ open, title, size = "default", onClose, children }: ModalProps) {
   const dialogRef = useRef<HTMLDivElement>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
 
@@ -80,7 +81,7 @@ export function Modal({ open, title, onClose, children }: ModalProps) {
     >
       <div
         ref={dialogRef}
-        className="modal-dialog"
+        className={`modal-dialog ${size === "wide" ? "wide" : ""}`}
         role="dialog"
         aria-modal="true"
         aria-labelledby="modal-title"

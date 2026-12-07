@@ -20,6 +20,7 @@ from pymongo import DESCENDING
 from tenant_core import TenantScopedRepository
 
 from connect_api.ai import stream_ask_workspace_sse, stream_catch_me_up_sse
+from connect_api.analytics import get_admin_analytics, record_workspace_activity
 from connect_api.audit import record_audit_event
 from connect_api.config import get_settings
 from connect_api.db import clients
@@ -39,9 +40,11 @@ from connect_api.models import (
     User,
     Workspace,
     WorkspaceInvite,
+    WorkspaceTheme,
 )
 from connect_api.ratelimit import rate_limit
 from connect_api.schemas import (
+    AdminAnalyticsOut,
     AskWorkspaceIn,
     AuditEventOut,
     AuthTokenOut,
@@ -70,6 +73,7 @@ from connect_api.schemas import (
     UpdateMessageIn,
     UserOut,
     WorkspaceOut,
+    WorkspaceThemeUpdateIn,
 )
 from connect_api.search import get_accessible_channels, search_workspace_messages
 from connect_api.security import (
@@ -112,6 +116,7 @@ def _ws_to_out(ws: Workspace) -> WorkspaceOut:
         slug=ws.slug,
         name=ws.name,
         plan=ws.plan,
+        theme=ws.theme,
         created_at=ws.created_at,
         updated_at=ws.updated_at,
     )
@@ -680,6 +685,12 @@ async def join_channel(
             last_read_seq=0,
         ),
     )
+    await record_workspace_activity(
+        workspace_id=auth.workspace_id,
+        actor_id=auth.user_id,
+        event_type="channel.joined",
+        channel_id=channel_id,
+    )
     return _channel_member_to_out(cm)
 
 
@@ -840,7 +851,87 @@ async def presign_upload(
         ip_address=request.client.host if request.client else None,
         details={"content_type": presigned.content_type, "size_bytes": presigned.size_bytes},
     )
+    await record_workspace_activity(
+        workspace_id=auth.workspace_id,
+        actor_id=auth.user_id,
+        event_type="upload.presigned",
+        channel_id=payload.channel_id,
+    )
     return presigned
+
+
+def _theme_cache_key(workspace_id: str) -> str:
+    return f"workspace:theme:{workspace_id}"
+
+
+@router.get("/api/workspace/theme", response_model=WorkspaceTheme, tags=["theming"])
+async def get_workspace_theme(
+    auth: AuthContext = Depends(get_current_auth),
+) -> WorkspaceTheme:
+    cache_key = _theme_cache_key(auth.workspace_id)
+    if clients.redis_client is not None:
+        cached = await clients.redis_client.get(cache_key)
+        if cached is not None:
+            return WorkspaceTheme.model_validate_json(cached)
+
+    ws = await Workspace.get(PydanticObjectId(auth.workspace_id))
+    if ws is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workspace not found")
+
+    if clients.redis_client is not None:
+        await clients.redis_client.set(cache_key, ws.theme.model_dump_json(), ex=300)
+    return ws.theme
+
+
+@router.patch("/api/workspace/theme", response_model=WorkspaceTheme, tags=["theming"])
+async def update_workspace_theme(
+    request: Request,
+    payload: WorkspaceThemeUpdateIn,
+    auth: AuthContext = Depends(require_permission(Permission.WORKSPACE_MANAGE)),
+) -> WorkspaceTheme:
+    ws = await Workspace.get(PydanticObjectId(auth.workspace_id))
+    if ws is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workspace not found")
+
+    new_theme = WorkspaceTheme(**payload.model_dump())
+    ws.theme = new_theme
+    ws.updated_at = datetime.now(UTC)
+    await ws.save()
+
+    if clients.redis_client is not None:
+        await clients.redis_client.set(
+            _theme_cache_key(auth.workspace_id),
+            new_theme.model_dump_json(),
+            ex=300,
+        )
+
+    await record_audit_event(
+        workspace_id=auth.workspace_id,
+        actor_id=auth.user_id,
+        action="workspace.theme_updated",
+        target_type="workspace",
+        target_id=auth.workspace_id,
+        ip_address=request.client.host if request.client else None,
+        details=new_theme.model_dump(exclude_none=True),
+    )
+
+    await room_manager.publish_presence(
+        auth.workspace_id,
+        {
+            "type": "workspace.theme_updated",
+            "workspace_id": auth.workspace_id,
+            "theme": new_theme.model_dump(mode="json"),
+        },
+    )
+    return new_theme
+
+
+@router.get("/api/admin/analytics", response_model=AdminAnalyticsOut, tags=["analytics"])
+async def admin_analytics(
+    days: int = Query(default=14, ge=1, le=90),
+    auth: AuthContext = Depends(require_permission(Permission.WORKSPACE_MANAGE)),
+) -> AdminAnalyticsOut:
+    return await get_admin_analytics(workspace_id=auth.workspace_id, days=days)
 
 
 @router.get("/api/v1/audit-events", response_model=list[AuditEventOut], tags=["audit"])

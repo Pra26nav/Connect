@@ -10,6 +10,7 @@ from connect_api.models import (
     MessageAttachment,
     WorkspacePlan,
     WorkspaceRole,
+    WorkspaceTheme,
 )
 
 
@@ -18,6 +19,7 @@ class WorkspaceOut(BaseModel):
     slug: str
     name: str
     plan: WorkspacePlan
+    theme: WorkspaceTheme = Field(default_factory=WorkspaceTheme)
     created_at: datetime
     updated_at: datetime
 
@@ -253,6 +255,42 @@ class SearchOut(BaseModel):
 class AskWorkspaceIn(BaseModel):
     query: str = Field(min_length=1, max_length=500)
     top_k: int = Field(default=5, ge=1, le=12)
+
+
+class WorkspaceThemeUpdateIn(WorkspaceTheme):
+    pass
+
+
+class DailyAnalyticsPointOut(BaseModel):
+    date: str
+    message_count: int
+    reaction_count: int
+    upload_count: int
+    dau: int
+    hourly_counts: dict[str, int] = Field(default_factory=dict)
+
+
+class ChannelActivityOut(BaseModel):
+    channel_id: str
+    channel_name: str
+    channel_slug: str
+    message_count: int
+
+
+class AnalyticsTotalsOut(BaseModel):
+    total_messages: int
+    total_reactions: int
+    total_uploads: int
+    peak_dau: int
+    avg_dau: float
+
+
+class AdminAnalyticsOut(BaseModel):
+    workspace_id: str
+    days_window: int
+    days: list[DailyAnalyticsPointOut]
+    busiest_channels: list[ChannelActivityOut]
+    totals: AnalyticsTotalsOut
 
 
 class HealthOut(BaseModel):

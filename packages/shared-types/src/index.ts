@@ -4,11 +4,20 @@ export type PresenceStatus = "online" | "away" | "offline";
 
 export type ChannelType = "public" | "private" | "dm" | "group_dm";
 
+export interface WorkspaceThemeDTO {
+  accent_color?: string | null;
+  accent_hover_color?: string | null;
+  sidebar_color?: string | null;
+  sidebar_active_color?: string | null;
+  logo_url?: string | null;
+}
+
 export interface WorkspaceDTO {
   id: string;
   slug: string;
   name: string;
   plan: "free" | "pro" | "enterprise";
+  theme?: WorkspaceThemeDTO;
   created_at: string;
   updated_at: string;
 }
@@ -269,6 +278,38 @@ export interface AskWorkspaceRequest {
   top_k?: number;
 }
 
+export interface DailyAnalyticsPointDTO {
+  date: string;
+  message_count: number;
+  reaction_count: number;
+  upload_count: number;
+  dau: number;
+  hourly_counts: Record<string, number>;
+}
+
+export interface ChannelActivityDTO {
+  channel_id: string;
+  channel_name: string;
+  channel_slug: string;
+  message_count: number;
+}
+
+export interface AnalyticsTotalsDTO {
+  total_messages: number;
+  total_reactions: number;
+  total_uploads: number;
+  peak_dau: number;
+  avg_dau: number;
+}
+
+export interface AdminAnalyticsResponse {
+  workspace_id: string;
+  days_window: number;
+  days: DailyAnalyticsPointDTO[];
+  busiest_channels: ChannelActivityDTO[];
+  totals: AnalyticsTotalsDTO;
+}
+
 export interface HealthCheckResponse {
   status: "ok" | "degraded";
   mongodb: "ok" | "error";
@@ -353,4 +394,5 @@ export type ServerWSFrame =
   | { type: "typing.start"; workspace_id: string; channel_id: string; user_id: string }
   | { type: "typing.stop"; workspace_id: string; channel_id: string; user_id: string }
   | { type: "presence.update"; workspace_id: string; user_id: string; status: PresenceStatus }
+  | { type: "workspace.theme_updated"; workspace_id: string; theme: WorkspaceThemeDTO }
   | { type: "ws.error"; message: string; code?: string; channel_id?: string };

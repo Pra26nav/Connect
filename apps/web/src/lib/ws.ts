@@ -8,6 +8,7 @@ import {
   applyUnfurlsUpdatedToCache,
   applyUpdatedMessageToCache,
 } from "./cache";
+import { applyWorkspaceThemeToRoot } from "./themeInjector";
 import { useAppStore, type WSStatus } from "../stores/appStore";
 
 const WS_BASE = import.meta.env.VITE_WS_URL ?? "ws://localhost:8000";
@@ -289,6 +290,8 @@ export function useRealtimeSync(
           );
         } else if (frame.type === "presence.update") {
           setPresence(frame.user_id, frame.status);
+        } else if (frame.type === "workspace.theme_updated") {
+          applyWorkspaceThemeToRoot(frame.theme);
         } else if (frame.type === "typing.start") {
           if (frame.user_id !== ctx.currentUserId) {
             setTypingUser(frame.channel_id, frame.user_id, true);

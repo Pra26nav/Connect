@@ -2189,3 +2189,222 @@ body,
     height: auto;
   }
 }
+
+
+/* ==========================================================================
+   Runtime Tenant Theming & Admin Analytics SVG Charts
+   ========================================================================== */
+
+.workspace-logo-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: var(--radius-md);
+}
+
+.modal-dialog.wide {
+  max-width: 760px;
+  max-height: 90vh;
+  display: flex;
+  flex-direction: column;
+}
+
+.modal-dialog.wide .modal-body {
+  overflow-y: auto;
+}
+
+.admin-tabs {
+  display: flex;
+  gap: var(--space-2);
+  margin-bottom: var(--space-4);
+  border-bottom: 1px solid var(--color-border-subtle);
+  padding-bottom: var(--space-2);
+}
+
+.admin-analytics-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.admin-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.admin-section-sub {
+  font-size: var(--text-sm);
+  color: var(--color-text-secondary);
+}
+
+.kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
+  gap: var(--space-2);
+}
+
+.kpi-card {
+  background: var(--color-bg-surface);
+  border: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-md);
+  padding: var(--space-3);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.kpi-label {
+  font-size: var(--text-xs);
+  color: var(--color-text-muted);
+}
+
+.kpi-value {
+  font-size: var(--text-xl);
+  font-weight: var(--font-bold);
+}
+
+.chart-card {
+  background: var(--color-bg-surface);
+  border: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-md);
+  padding: var(--space-3);
+}
+
+.chart-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: var(--space-2);
+}
+
+.chart-header h3 {
+  margin: 0;
+  font-size: var(--text-sm);
+  font-weight: var(--font-bold);
+}
+
+.chart-legend {
+  font-size: var(--text-xs);
+  color: var(--color-text-muted);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.legend-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: var(--radius-full);
+}
+
+.legend-dot.bar {
+  background: var(--color-brand-accent);
+  opacity: 0.45;
+}
+
+.legend-dot.line {
+  background: var(--color-status-success);
+}
+
+.analytics-svg {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+
+.svg-grid-line {
+  stroke: var(--color-border-subtle);
+  stroke-width: 1;
+}
+
+.svg-msg-bar {
+  fill: var(--color-brand-accent);
+  opacity: 0.35;
+}
+
+.svg-dau-line {
+  stroke: var(--color-status-success);
+  stroke-width: 2.25;
+}
+
+.svg-dau-dot {
+  fill: var(--color-status-success);
+}
+
+.svg-axis-label {
+  fill: var(--color-text-muted);
+  font-size: 10px;
+}
+
+.svg-channel-label {
+  fill: var(--color-text-primary);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.svg-channel-bar {
+  fill: var(--color-brand-accent);
+}
+
+.heatmap-cell.level-0 {
+  fill: var(--color-border-subtle);
+  opacity: 0.5;
+}
+
+.heatmap-cell.level-1 {
+  fill: var(--color-brand-accent);
+  opacity: 0.25;
+}
+
+.heatmap-cell.level-2 {
+  fill: var(--color-brand-accent);
+  opacity: 0.5;
+}
+
+.heatmap-cell.level-3 {
+  fill: var(--color-brand-accent);
+  opacity: 0.78;
+}
+
+.heatmap-cell.level-4 {
+  fill: var(--color-brand-accent);
+  opacity: 1;
+}
+
+.theme-color-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: var(--space-3);
+}
+
+.color-input-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.color-input-row input[type="color"] {
+  width: 38px;
+  height: 36px;
+  padding: 2px;
+  border: 1px solid var(--color-border-default);
+  border-radius: var(--radius-sm);
+  background: var(--color-bg-input);
+  cursor: pointer;
+}
+
+.color-input-row .field-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.theme-success-banner {
+  background: var(--color-status-success-bg);
+  color: var(--color-status-success);
+  border: 1px solid var(--color-status-success);
+  border-radius: var(--radius-sm);
+  padding: var(--space-2) var(--space-3);
+  font-size: var(--text-sm);
+}

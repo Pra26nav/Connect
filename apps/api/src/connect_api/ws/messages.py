@@ -6,6 +6,7 @@ from pymongo import ASCENDING, ReturnDocument
 from pymongo.errors import DuplicateKeyError
 from tenant_core import TenantScopedRepository
 
+from connect_api.analytics import record_workspace_activity
 from connect_api.db import clients
 from connect_api.models import (
     Channel,
@@ -195,6 +196,13 @@ async def send_channel_message(
         text=text,
     )
 
+    await record_workspace_activity(
+        workspace_id=workspace_id,
+        actor_id=author_id,
+        event_type="message.sent",
+        channel_id=channel_id,
+    )
+
     return out, False
 
 
@@ -331,6 +339,14 @@ async def toggle_message_reaction(
             "reactions": counts,
         },
     )
+
+    if active:
+        await record_workspace_activity(
+            workspace_id=workspace_id,
+            actor_id=user_id,
+            event_type="reaction.added",
+            channel_id=channel_id,
+        )
 
     return ReactionToggleOut(
         message_id=message_id,

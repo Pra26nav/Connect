@@ -31,8 +31,10 @@ import {
   type ClientMessage,
   type MessagePageCache,
 } from "./lib/cache";
+import { applyWorkspaceThemeToRoot } from "./lib/themeInjector";
 import { useRealtimeSync } from "./lib/ws";
 import { useAppStore, type ThemeMode } from "./stores/appStore";
+import { AdminAnalyticsModal } from "./components/AdminAnalyticsModal";
 import { AskWorkspaceDrawer, type AiDrawerMode } from "./components/AskWorkspaceDrawer";
 import { AuthScreen } from "./components/AuthScreen";
 import { CommandPalette } from "./components/CommandPalette";
@@ -84,6 +86,7 @@ export function App() {
   const [inviteModalOpen, setInviteModalOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [adminModalOpen, setAdminModalOpen] = useState(false);
   const [aiDrawerMode, setAiDrawerMode] = useState<AiDrawerMode>("closed");
   const [isDragOver, setIsDragOver] = useState(false);
   const [uploads, setUploads] = useState<
@@ -189,6 +192,17 @@ export function App() {
     queryFn: () => apiClient.listMembers(workspaceSlug!, accessToken!),
     enabled: Boolean(workspaceSlug && accessToken),
   });
+
+  useEffect(() => {
+    if (!workspaceSlug || !accessToken) {
+      applyWorkspaceThemeToRoot(null);
+      return;
+    }
+    apiClient
+      .getWorkspaceTheme(workspaceSlug, accessToken)
+      .then((wsTheme) => applyWorkspaceThemeToRoot(wsTheme))
+      .catch(() => {});
+  }, [workspaceSlug, accessToken]);
 
   useEffect(() => {
     if (!workspaceSlug || !accessToken) return;
@@ -784,7 +798,15 @@ export function App() {
                 title={`${ws.name} (${ws.slug})`}
                 aria-label={`Switch to ${ws.name}`}
               >
-                {ws.name.slice(0, 2).toUpperCase()}
+                {ws.theme?.logo_url ? (
+                  <img
+                    src={ws.theme.logo_url}
+                    alt={ws.name}
+                    className="workspace-logo-img"
+                  />
+                ) : (
+                  ws.name.slice(0, 2).toUpperCase()
+                )}
               </button>
             ))
           )}
@@ -853,6 +875,16 @@ export function App() {
           </div>
 
           <div className="header-right">
+            {(currentMembership?.role === "owner" || currentMembership?.role === "admin") && (
+              <button
+                type="button"
+                className="btn-secondary"
+                onClick={() => setAdminModalOpen(true)}
+                title="Admin Analytics & Workspace Theme"
+              >
+                📊 Admin
+              </button>
+            )}
             {activeChannelId && (
               <button
                 type="button"
@@ -1170,6 +1202,14 @@ export function App() {
       />
 
       <ShortcutsModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
+
+      <AdminAnalyticsModal
+        open={adminModalOpen}
+        workspaceSlug={workspaceSlug}
+        accessToken={accessToken}
+        initialTheme={activeWorkspace?.theme}
+        onClose={() => setAdminModalOpen(false)}
+      />
     </div>
   );
 }
