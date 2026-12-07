@@ -216,6 +216,37 @@ class Reaction(TenantDocument):
         ]
 
 
+class MessageChunk(TenantDocument):
+    channel_id: str
+    channel_slug: str | None = None
+    seq_start: int
+    seq_end: int
+    message_ids: list[str] = Field(default_factory=list)
+    author_ids: list[str] = Field(default_factory=list)
+    text: str
+    embedding: list[float] = Field(default_factory=list)
+    faiss_id: int
+    created_at: datetime = Field(default_factory=utc_now)
+
+    class Settings:
+        name = "message_chunks"
+        indexes = [
+            IndexModel(
+                [("workspace_id", ASCENDING), ("channel_id", ASCENDING), ("seq_end", DESCENDING)],
+                name="idx_workspace_channel_seq_end",
+            ),
+            IndexModel(
+                [("workspace_id", ASCENDING), ("faiss_id", ASCENDING)],
+                unique=True,
+                name="uniq_workspace_faiss_id",
+            ),
+            IndexModel(
+                [("workspace_id", ASCENDING), ("message_ids", ASCENDING)],
+                name="idx_workspace_chunk_message_ids",
+            ),
+        ]
+
+
 class WorkspaceInvite(TenantDocument):
     code: str
     role: WorkspaceRole = "member"
@@ -301,6 +332,7 @@ ALL_DOCUMENTS: list[type[Document]] = [
     Channel,
     ChannelMember,
     Message,
+    MessageChunk,
     Reaction,
     Notification,
     AuditEvent,

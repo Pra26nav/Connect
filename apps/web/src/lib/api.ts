@@ -14,6 +14,7 @@ import type {
   PresenceResponse,
   PresignUploadRequest,
   PresignUploadResponse,
+  RagCitationDTO,
   ReactionToggleResponse,
   RegisterRequest,
   SearchResponse,
@@ -283,6 +284,128 @@ export const apiClient = {
       accessToken,
     });
   },
+
+  streamSSE: async (
+    path: string,
+    options: {
+      workspaceSlug: string;
+      accessToken: string;
+      body?: unknown;
+      signal?: AbortSignal;
+      onEvent: (eventName: string, data: Record<string, unknown>) => void;
+    }
+  ): Promise<void> => {
+    const res = await fetch(`${API_BASE}${path}`, {
+      method: "POST",
+      credentials: "include",
+      signal: options.signal,
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "text/event-stream",
+        "X-Workspace-Slug": options.workspaceSlug,
+        Authorization: `Bearer ${options.accessToken}`,
+      },
+      body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+    });
+
+    if (!res.ok) {
+      let detail = `Stream failed (${res.status})`;
+      try {
+        const parsed = (await res.json()) as { detail?: string };
+        if (parsed.detail) detail = parsed.detail;
+      } catch {
+        // ignore
+      }
+      throw new ApiError(res.status, detail);
+    }
+
+    const reader = res.body?.getReader();
+    if (!reader) return;
+    const decoder = new TextDecoder();
+    let buffer = "";
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+
+      const chunks = buffer.split("\n\n");
+      buffer = chunks.pop() ?? "";
+
+      for (const rawBlock of chunks) {
+        let eventName = "message";
+        const dataLines: string[] = [];
+        for (const line of rawBlock.split("\n")) {
+          if (line.startsWith("event:")) {
+            eventName = line.slice(6).trim();
+          } else if (line.startsWith("data:")) {
+            dataLines.push(line.slice(5).trim());
+          }
+        }
+        if (dataLines.length > 0) {
+          try {
+            const parsed = JSON.parse(dataLines.join("\n")) as Record<string, unknown>;
+            options.onEvent(eventName, parsed);
+          } catch {
+            // ignore malformed SSE chunk
+          }
+        }
+      }
+    }
+  },
+
+  streamCatchMeUp: (
+    workspaceSlug: string,
+    accessToken: string,
+    channelId: string,
+    handlers: {
+      onMeta?: (meta: { cached?: boolean; unread_count?: number }) => void;
+      onToken: (delta: string) => void;
+      onDone?: () => void;
+    },
+    signal?: AbortSignal
+  ) =>
+    apiClient.streamSSE(`/api/channels/${channelId}/catch-me-up`, {
+      workspaceSlug,
+      accessToken,
+      signal,
+      onEvent: (eventName, data) => {
+        if (eventName === "meta") {
+          handlers.onMeta?.(data as { cached?: boolean; unread_count?: number });
+        } else if (eventName === "token" && typeof data.delta === "string") {
+          handlers.onToken(data.delta);
+        } else if (eventName === "done") {
+          handlers.onDone?.();
+        }
+      },
+    }),
+
+  streamAskWorkspace: (
+    workspaceSlug: string,
+    accessToken: string,
+    query: string,
+    handlers: {
+      onCitations: (citations: RagCitationDTO[]) => void;
+      onToken: (delta: string) => void;
+      onDone?: () => void;
+    },
+    signal?: AbortSignal
+  ) =>
+    apiClient.streamSSE("/api/workspace/ask", {
+      workspaceSlug,
+      accessToken,
+      body: { query, top_k: 5 },
+      signal,
+      onEvent: (eventName, data) => {
+        if (eventName === "citations" && Array.isArray(data.citations)) {
+          handlers.onCitations(data.citations as RagCitationDTO[]);
+        } else if (eventName === "token" && typeof data.delta === "string") {
+          handlers.onToken(data.delta);
+        } else if (eventName === "done") {
+          handlers.onDone?.();
+        }
+      },
+    }),
 
   createInvite: (workspaceSlug: string, accessToken: string, payload: CreateInviteRequest) =>
     request<InviteDTO>("/api/v1/invites", {

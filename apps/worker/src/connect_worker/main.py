@@ -7,6 +7,7 @@ from connect_api.config import get_settings
 from connect_api.db import close_db, init_db
 
 from connect_worker.tasks import (
+    index_message_chunk,
     index_message_in_search,
     process_file_attachment,
     send_missed_mention_digests,
@@ -33,6 +34,7 @@ class WorkerSettings:
     on_shutdown = shutdown
     functions: ClassVar[list[Any]] = [
         index_message_in_search,
+        index_message_chunk,
         process_file_attachment,
         unfurl_message_links,
     ]

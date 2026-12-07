@@ -100,6 +100,7 @@ class ChannelOut(BaseModel):
     last_seq: int
     last_message: LastMessageSummary | None = None
     dm_participant_ids: list[str] = Field(default_factory=list)
+    last_read_seq: int = 0
     unread_count: int = 0
     is_member: bool = False
     muted: bool = False
@@ -247,6 +248,11 @@ class SearchOut(BaseModel):
     hits: list[SearchHitOut]
     total: int
     filter_applied: str
+
+
+class AskWorkspaceIn(BaseModel):
+    query: str = Field(min_length=1, max_length=500)
+    top_k: int = Field(default=5, ge=1, le=12)
 
 
 class HealthOut(BaseModel):

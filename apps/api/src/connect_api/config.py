@@ -32,6 +32,14 @@ class Settings(BaseSettings):
     rate_limit_capacity: int = 60
     rate_limit_refill_per_second: float = 1.0
 
+    # AI Summarization & RAG (FAISS)
+    ai_api_key: str | None = None
+    ai_base_url: str = "https://api.openai.com/v1"
+    ai_embedding_model: str = "text-embedding-3-small"
+    ai_chat_model: str = "gpt-4o-mini"
+    ai_embedding_dim: int = 256
+    faiss_index_dir: str = ".data/faiss"
+
     meilisearch_url: str = "http://localhost:7700"
     meilisearch_master_key: str = "connect_dev_meili_key"
 

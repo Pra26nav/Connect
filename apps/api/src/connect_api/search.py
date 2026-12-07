@@ -77,7 +77,7 @@ def parse_search_query(raw_query: str) -> ParsedSearchQuery:
     )
 
 
-async def _get_accessible_channels(auth: AuthContext) -> dict[str, Channel]:
+async def get_accessible_channels(auth: AuthContext) -> dict[str, Channel]:
     memberships = await channel_member_repo.find_many(
         auth.workspace_id,
         {"user_id": auth.user_id},
@@ -144,7 +144,7 @@ async def search_workspace_messages(
     parsed = parse_search_query(raw_query)
     cfg = settings or get_settings()
 
-    accessible_channels = await _get_accessible_channels(auth)
+    accessible_channels = await get_accessible_channels(auth)
     if not accessible_channels:
         return SearchOut(query=raw_query, hits=[], total=0, filter_applied="no_channels")
 

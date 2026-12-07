@@ -171,6 +171,12 @@ async def send_channel_message(
             workspace_id,
             str(inserted.id),
         )
+        await clients.arq_pool.enqueue_job(
+            "index_message_chunk",
+            workspace_id,
+            channel_id,
+            str(inserted.id),
+        )
         urls = extract_urls(text)
         if urls:
             await clients.arq_pool.enqueue_job(

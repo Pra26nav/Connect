@@ -53,6 +53,7 @@ export interface ChannelDTO {
   last_seq: number;
   last_message?: LastMessageSummaryDTO | null;
   dm_participant_ids: string[];
+  last_read_seq?: number;
   unread_count: number;
   is_member: boolean;
   muted: boolean;
@@ -250,6 +251,22 @@ export interface SearchResponse {
   hits: SearchHitDTO[];
   total: number;
   filter_applied: string;
+}
+
+export interface RagCitationDTO {
+  index: number;
+  channel_id: string;
+  channel_slug?: string | null;
+  seq_start: number;
+  seq_end: number;
+  message_id?: string | null;
+  excerpt: string;
+  score: number;
+}
+
+export interface AskWorkspaceRequest {
+  query: string;
+  top_k?: number;
 }
 
 export interface HealthCheckResponse {

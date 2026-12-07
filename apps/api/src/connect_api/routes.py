@@ -15,9 +15,11 @@ from fastapi import (
     Response,
     status,
 )
+from fastapi.responses import StreamingResponse
 from pymongo import DESCENDING
 from tenant_core import TenantScopedRepository
 
+from connect_api.ai import stream_ask_workspace_sse, stream_catch_me_up_sse
 from connect_api.audit import record_audit_event
 from connect_api.config import get_settings
 from connect_api.db import clients
@@ -40,6 +42,7 @@ from connect_api.models import (
 )
 from connect_api.ratelimit import rate_limit
 from connect_api.schemas import (
+    AskWorkspaceIn,
     AuditEventOut,
     AuthTokenOut,
     ChannelMemberOut,
@@ -68,7 +71,7 @@ from connect_api.schemas import (
     UserOut,
     WorkspaceOut,
 )
-from connect_api.search import search_workspace_messages
+from connect_api.search import get_accessible_channels, search_workspace_messages
 from connect_api.security import (
     Permission,
     create_access_token,
@@ -157,6 +160,7 @@ def _channel_to_out(
         last_seq=channel.last_seq,
         last_message=channel.last_message,
         dm_participant_ids=channel.dm_participant_ids,
+        last_read_seq=member.last_read_seq if member is not None else 0,
         unread_count=unread_count,
         is_member=member is not None,
         muted=member.muted if member is not None else False,
@@ -875,6 +879,53 @@ async def search_messages_endpoint(
         return await search_workspace_messages(auth=auth, raw_query=q, limit=limit)
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+
+@router.post("/api/channels/{channel_id}/catch-me-up", tags=["ai"])
+async def catch_me_up_channel(
+    channel_id: str,
+    auth: AuthContext = Depends(rate_limit("ai_catchup", capacity=15, refill_per_second=0.25)),
+) -> StreamingResponse:
+    channel = await _assert_channel_access(auth, channel_id)
+    cm = await channel_member_repo.find_one(
+        auth.workspace_id,
+        {"channel_id": channel_id, "user_id": auth.user_id},
+    )
+    last_read_seq = cm.last_read_seq if cm is not None else 0
+
+    return StreamingResponse(
+        stream_catch_me_up_sse(
+            workspace_id=auth.workspace_id,
+            channel=channel,
+            last_read_seq=last_read_seq,
+        ),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+@router.post("/api/workspace/ask", tags=["ai"])
+async def ask_workspace(
+    payload: AskWorkspaceIn,
+    auth: AuthContext = Depends(rate_limit("ai_ask", capacity=15, refill_per_second=0.25)),
+) -> StreamingResponse:
+    allowed_channels = await get_accessible_channels(auth)
+    return StreamingResponse(
+        stream_ask_workspace_sse(
+            workspace_id=auth.workspace_id,
+            query=payload.query,
+            allowed_channels=allowed_channels,
+            top_k=payload.top_k,
+        ),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 @router.get("/api/v1/presence", response_model=PresenceOut, tags=["presence"])

@@ -33,6 +33,7 @@ import {
 } from "./lib/cache";
 import { useRealtimeSync } from "./lib/ws";
 import { useAppStore, type ThemeMode } from "./stores/appStore";
+import { AskWorkspaceDrawer, type AiDrawerMode } from "./components/AskWorkspaceDrawer";
 import { AuthScreen } from "./components/AuthScreen";
 import { CommandPalette } from "./components/CommandPalette";
 import { CreateChannelModal } from "./components/CreateChannelModal";
@@ -83,6 +84,7 @@ export function App() {
   const [inviteModalOpen, setInviteModalOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [aiDrawerMode, setAiDrawerMode] = useState<AiDrawerMode>("closed");
   const [isDragOver, setIsDragOver] = useState(false);
   const [uploads, setUploads] = useState<
     Array<{
@@ -99,6 +101,9 @@ export function App() {
   const pendingAckTimers = useRef<Map<string, number>>(new Map());
   const typingTimeoutRef = useRef<number | null>(null);
   const lastTypingSentAtRef = useRef<number>(0);
+  const [unreadBoundaryByChannel, setUnreadBoundaryByChannel] = useState<
+    Record<string, number | null>
+  >({});
 
   useEffect(() => {
     const root = document.documentElement;
@@ -270,25 +275,46 @@ export function App() {
     }
   }, [socketClient, activeChannelId, messagesQuery.data?.items]);
 
-  // Mark channel read when opening or receiving new messages while active
+  // Capture initial unread boundary per channel on open so "New messages" divider persists
   useEffect(() => {
-    if (!workspaceSlug || !accessToken || !activeChannelId) return;
-    const ch = channelsQuery.data?.find((c) => c.id === activeChannelId);
-    if (ch && ch.is_member && ch.unread_count > 0) {
+    if (!activeChannelId || !channelsQuery.data) return;
+    if (activeChannelId in unreadBoundaryByChannel) return;
+    const ch = channelsQuery.data.find((c) => c.id === activeChannelId);
+    if (!ch) return;
+    const boundary =
+      ch.is_member && ch.unread_count > 0 ? (ch.last_read_seq ?? 0) : null;
+    setUnreadBoundaryByChannel((prev) => ({ ...prev, [activeChannelId]: boundary }));
+  }, [activeChannelId, channelsQuery.data, unreadBoundaryByChannel]);
+
+  const handleMarkRead = useCallback(
+    (seq: number) => {
+      if (!workspaceSlug || !accessToken || !activeChannelId) return;
+      const ch = channelsQuery.data?.find((c) => c.id === activeChannelId);
+      if (!ch || !ch.is_member) return;
+      const prevRead = ch.last_read_seq ?? 0;
+      if (seq <= prevRead) return;
+
       void apiClient
-        .markChannelRead(workspaceSlug, accessToken, activeChannelId, ch.last_seq)
-        .then(() => {
+        .markChannelRead(workspaceSlug, accessToken, activeChannelId, seq)
+        .then((cm) => {
           queryClient.setQueryData(
             channelsQueryKey(workspaceSlug),
             (prev: typeof channelsQuery.data) =>
               prev?.map((item) =>
-                item.id === activeChannelId ? { ...item, unread_count: 0 } : item
+                item.id === activeChannelId
+                  ? {
+                      ...item,
+                      last_read_seq: cm.last_read_seq,
+                      unread_count: Math.max(0, item.last_seq - cm.last_read_seq),
+                    }
+                  : item
               )
           );
         })
         .catch(() => {});
-    }
-  }, [workspaceSlug, accessToken, activeChannelId, channelsQuery.data, queryClient]);
+    },
+    [workspaceSlug, accessToken, activeChannelId, channelsQuery.data, queryClient]
+  );
 
   const membersByUserId = useMemo(() => {
     const map = new Map<string, WorkspaceMemberDTO>();
@@ -709,7 +735,7 @@ export function App() {
   return (
     <div
       className={`app-shell ${isSidebarOpen ? "sidebar-open" : "sidebar-collapsed"} ${
-        activeThreadRootId ? "thread-open" : ""
+        activeThreadRootId || aiDrawerMode !== "closed" ? "thread-open" : ""
       } ${isMobileDrawerOpen ? "mobile-drawer-open" : ""}`}
     >
       <a href="#main-content" className="skip-link">
@@ -827,6 +853,30 @@ export function App() {
           </div>
 
           <div className="header-right">
+            {activeChannelId && (
+              <button
+                type="button"
+                className="btn-secondary"
+                onClick={() => {
+                  setActiveThreadRootId(null);
+                  setAiDrawerMode((prev) => (prev === "catchup" ? "closed" : "catchup"));
+                }}
+                title="Summarize unread messages in this channel"
+              >
+                ⚡ Catch Me Up
+              </button>
+            )}
+            <button
+              type="button"
+              className="btn-secondary"
+              onClick={() => {
+                setActiveThreadRootId(null);
+                setAiDrawerMode((prev) => (prev === "ask" ? "closed" : "ask"));
+              }}
+              title="Ask AI across workspace channels"
+            >
+              ✨ Ask Workspace
+            </button>
             <button
               type="button"
               className="btn-secondary"
@@ -887,12 +937,17 @@ export function App() {
         )}
 
         <MessageList
+          channelId={activeChannelId}
           messages={messagesQuery.data?.items ?? []}
           membersByUserId={membersByUserId}
           presenceByUser={presenceByUser}
           currentUserId={currentUser.id}
           currentRole={currentMembership?.role}
           editingMessageId={editingMessageId}
+          unreadBoundarySeq={
+            activeChannelId ? (unreadBoundaryByChannel[activeChannelId] ?? null) : null
+          }
+          currentLastReadSeq={activeChannel?.last_read_seq ?? 0}
           isLoading={messagesQuery.isLoading}
           error={messagesQuery.error instanceof Error ? messagesQuery.error.message : null}
           hasMore={Boolean(messagesQuery.data?.has_more)}
@@ -900,6 +955,7 @@ export function App() {
           channelName={activeChannel?.name}
           onRetryLoad={() => void messagesQuery.refetch()}
           onLoadOlder={() => void handleLoadOlder()}
+          onMarkRead={handleMarkRead}
           onRetryMessage={(msg) =>
             void dispatchOptimisticMessage(msg.text, {
               existingClientMsgId: msg.client_msg_id ?? undefined,
@@ -910,7 +966,10 @@ export function App() {
               removeOptimisticMessage(queryClient, workspaceSlug, activeChannelId, msg.client_msg_id);
             }
           }}
-          onOpenThread={(messageId) => setActiveThreadRootId(messageId)}
+          onOpenThread={(messageId) => {
+            setAiDrawerMode("closed");
+            setActiveThreadRootId(messageId);
+          }}
           onToggleReaction={(messageId, emoji) => void handleToggleReaction(messageId, emoji)}
           onStartEdit={(messageId) => setEditingMessageId(messageId)}
           onCancelEdit={() => setEditingMessageId(null)}
@@ -1021,6 +1080,18 @@ export function App() {
             }
           }}
           onToggleReaction={(messageId, emoji) => void handleToggleReaction(messageId, emoji)}
+        />
+      )}
+
+      {aiDrawerMode !== "closed" && (
+        <AskWorkspaceDrawer
+          mode={aiDrawerMode}
+          workspaceSlug={workspaceSlug}
+          accessToken={accessToken}
+          activeChannelId={activeChannelId}
+          activeChannelName={activeChannel?.name}
+          onModeChange={(next) => setAiDrawerMode(next)}
+          onJumpToChannel={(channelId) => setActiveChannelId(channelId)}
         />
       )}
 

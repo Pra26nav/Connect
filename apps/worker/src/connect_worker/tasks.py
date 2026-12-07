@@ -6,6 +6,7 @@ from typing import Any
 import httpx
 import orjson
 from beanie import PydanticObjectId
+from connect_api.ai import index_channel_message_chunk
 from connect_api.config import get_settings
 from connect_api.db import clients
 from connect_api.models import Channel, Message, Notification, User
@@ -214,3 +215,18 @@ async def send_missed_mention_digests(ctx: dict[str, Any]) -> dict[str, int]:
         digests_sent += 1
 
     return {"digests_sent": digests_sent, "notifications_marked": notifications_marked}
+
+
+async def index_message_chunk(
+    ctx: dict[str, Any],
+    workspace_id: str,
+    channel_id: str,
+    message_id: str,
+) -> dict[str, Any]:
+    """Chunk new channel messages and store embeddings in MongoDB + per-tenant FAISS index."""
+    return await index_channel_message_chunk(
+        workspace_id=workspace_id,
+        channel_id=channel_id,
+        message_id=message_id,
+        http_client=ctx.get("http_client"),
+    )
