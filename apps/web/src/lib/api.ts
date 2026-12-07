@@ -1,24 +1,35 @@
 import type {
   AdminAnalyticsResponse,
+  ApiKeyDTO,
   AuthTokenResponse,
   ChannelDTO,
   ChannelMemberDTO,
+  CreateApiKeyRequest,
   CreateChannelRequest,
   CreateInviteRequest,
   CreateMessageRequest,
+  CreateScheduledMessageRequest,
+  CreateWebhookRequest,
   CursorPageResponse,
+  DraftDTO,
+  DraftUpsertRequest,
   InviteDTO,
   LoginRequest,
   MeResponse,
   MessageDTO,
   NotificationDTO,
+  PollResponse,
   PresenceResponse,
   PresignUploadRequest,
   PresignUploadResponse,
   RagCitationDTO,
   ReactionToggleResponse,
   RegisterRequest,
+  ScheduledMessageDTO,
   SearchResponse,
+  SlashCommandRequest,
+  SlashCommandResponse,
+  WebhookDTO,
   WorkspaceDTO,
   WorkspaceMemberDTO,
   WorkspaceThemeDTO,
@@ -434,5 +445,118 @@ export const apiClient = {
       workspaceSlug,
       accessToken,
       init: { method: "POST", body: JSON.stringify(payload) },
+    }),
+
+  executeSlashCommand: (
+    workspaceSlug: string,
+    accessToken: string,
+    channelId: string,
+    payload: SlashCommandRequest
+  ) =>
+    request<SlashCommandResponse>(`/api/v1/channels/${channelId}/commands`, {
+      workspaceSlug,
+      accessToken,
+      init: { method: "POST", body: JSON.stringify(payload) },
+    }),
+
+  votePoll: (
+    workspaceSlug: string,
+    accessToken: string,
+    channelId: string,
+    pollId: string,
+    optionIndex: number
+  ) =>
+    request<PollResponse>(`/api/v1/channels/${channelId}/polls/${pollId}/vote`, {
+      workspaceSlug,
+      accessToken,
+      init: { method: "POST", body: JSON.stringify({ option_index: optionIndex }) },
+    }),
+
+  listScheduledMessages: (
+    workspaceSlug: string,
+    accessToken: string,
+    includeCompleted = false
+  ) =>
+    request<ScheduledMessageDTO[]>(
+      `/api/v1/scheduled-messages${includeCompleted ? "?include_completed=true" : ""}`,
+      { workspaceSlug, accessToken }
+    ),
+
+  createScheduledMessage: (
+    workspaceSlug: string,
+    accessToken: string,
+    payload: CreateScheduledMessageRequest
+  ) =>
+    request<ScheduledMessageDTO>("/api/v1/scheduled-messages", {
+      workspaceSlug,
+      accessToken,
+      init: { method: "POST", body: JSON.stringify(payload) },
+    }),
+
+  cancelScheduledMessage: (
+    workspaceSlug: string,
+    accessToken: string,
+    scheduledId: string
+  ) =>
+    request<void>(`/api/v1/scheduled-messages/${scheduledId}`, {
+      workspaceSlug,
+      accessToken,
+      init: { method: "DELETE" },
+    }),
+
+  listDrafts: (workspaceSlug: string, accessToken: string) =>
+    request<DraftDTO[]>("/api/v1/drafts", { workspaceSlug, accessToken }),
+
+  upsertDraft: (
+    workspaceSlug: string,
+    accessToken: string,
+    payload: DraftUpsertRequest
+  ) =>
+    request<DraftDTO | null>("/api/v1/drafts", {
+      workspaceSlug,
+      accessToken,
+      init: { method: "PUT", body: JSON.stringify(payload) },
+    }),
+
+  listWebhooks: (workspaceSlug: string, accessToken: string) =>
+    request<WebhookDTO[]>("/api/v1/webhooks", { workspaceSlug, accessToken }),
+
+  createWebhook: (
+    workspaceSlug: string,
+    accessToken: string,
+    payload: CreateWebhookRequest
+  ) =>
+    request<WebhookDTO>("/api/v1/webhooks", {
+      workspaceSlug,
+      accessToken,
+      init: { method: "POST", body: JSON.stringify(payload) },
+    }),
+
+  deleteWebhook: (workspaceSlug: string, accessToken: string, webhookId: string) =>
+    request<void>(`/api/v1/webhooks/${webhookId}`, {
+      workspaceSlug,
+      accessToken,
+      init: { method: "DELETE" },
+    }),
+
+  listApiKeys: (workspaceSlug: string, accessToken: string) =>
+    request<ApiKeyDTO[]>("/api/v1/api-keys", { workspaceSlug, accessToken }),
+
+  createApiKey: (
+    workspaceSlug: string,
+    accessToken: string,
+    payload: CreateApiKeyRequest
+  ) =>
+    request<ApiKeyDTO>("/api/v1/api-keys", {
+      workspaceSlug,
+      accessToken,
+      init: { method: "POST", body: JSON.stringify(payload) },
+    }),
+
+  revokeApiKey: (workspaceSlug: string, accessToken: string, keyId: string) =>
+    request<void>(`/api/v1/api-keys/${keyId}`, {
+      workspaceSlug,
+      accessToken,
+      init: { method: "DELETE" },
     }),
 };

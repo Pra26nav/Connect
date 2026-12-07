@@ -44,6 +44,7 @@ interface MessageListProps {
   onCancelEdit: () => void;
   onSaveEdit: (messageId: string, text: string) => Promise<void>;
   onDeleteMessage: (messageId: string) => void;
+  onVotePoll?: (pollId: string, optionIndex: number) => void;
 }
 
 interface PrependAnchor {
@@ -78,6 +79,7 @@ export function MessageList({
   onCancelEdit,
   onSaveEdit,
   onDeleteMessage,
+  onVotePoll,
 }: MessageListProps) {
   const parentRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLDivElement>(null);
@@ -460,19 +462,24 @@ export function MessageList({
             const message = item.message;
             const member = membersByUserId.get(message.author_id);
             const authorName =
-              member?.user?.display_name ?? member?.user?.username ?? message.author_id;
+              message.bot_name ??
+              member?.user?.display_name ??
+              member?.user?.username ??
+              message.author_id;
             const initials = authorName.slice(0, 2).toUpperCase();
             const presence = presenceByUser[message.author_id] ?? "offline";
             const isSending = message.client_status === "sending";
+            const isQueued = message.client_status === "queued";
             const isFailed = message.client_status === "failed";
             const isDeleted = Boolean(message.is_deleted);
             const isOwn = message.author_id === currentUserId;
             const canDelete =
               !isSending &&
+              !isQueued &&
               !isFailed &&
               !isDeleted &&
               (isOwn || currentRole === "owner" || currentRole === "admin");
-            const canEdit = !isSending && !isFailed && !isDeleted && isOwn;
+            const canEdit = !isSending && !isQueued && !isFailed && !isDeleted && isOwn;
             const isEditing = editingMessageId === message.id;
             const reactionEntries = Object.entries(message.reactions ?? {}).filter(
               ([, count]) => count > 0
@@ -497,8 +504,8 @@ export function MessageList({
                 data-seq={message.seq > 0 ? message.seq : undefined}
                 ref={attachMessageRowRef}
                 className={`message-row virtual-timeline-item ${isSending ? "is-sending" : ""} ${
-                  isFailed ? "is-failed" : ""
-                } ${isDeleted ? "is-deleted" : ""}`}
+                  isQueued ? "is-queued" : ""
+                } ${isFailed ? "is-failed" : ""} ${isDeleted ? "is-deleted" : ""}`}
                 style={{
                   position: "absolute",
                   top: 0,
@@ -507,7 +514,7 @@ export function MessageList({
                   transform: `translateY(${virtualRow.start}px)`,
                 }}
               >
-                {!isSending && !isFailed && !isDeleted && (
+                {!isSending && !isQueued && !isFailed && !isDeleted && (
                   <div className="message-hover-toolbar" role="toolbar" aria-label="Message actions">
                     <button
                       type="button"
@@ -577,7 +584,11 @@ export function MessageList({
                 <div className="message-content">
                   <div className="message-meta">
                     <span className="message-author">{authorName}</span>
-                    {member?.role && <span className="role-badge">{member.role}</span>}
+                    {message.bot_name ? (
+                      <span className="role-badge bot-badge">BOT</span>
+                    ) : (
+                      member?.role && <span className="role-badge">{member.role}</span>
+                    )}
                     <span className="message-time">
                       {new Date(message.created_at).toLocaleTimeString([], {
                         hour: "2-digit",
@@ -588,6 +599,9 @@ export function MessageList({
                       <span className="edited-tag">(edited)</span>
                     )}
                     {isSending && <span className="status-sending">Sending…</span>}
+                    {isQueued && (
+                      <span className="status-queued">Queued offline (will sync)</span>
+                    )}
                     {isFailed && <span className="status-failed">Failed to send</span>}
                   </div>
 
@@ -628,6 +642,48 @@ export function MessageList({
                   ) : (
                     <div className="message-body">
                       <MarkdownText text={message.text} />
+                    </div>
+                  )}
+
+                  {!isDeleted && message.poll_data && (
+                    <div className="poll-card" role="group" aria-label={message.poll_data.question}>
+                      <div className="poll-card-title">{message.poll_data.question}</div>
+                      <div className="poll-options">
+                        {message.poll_data.options.map((opt) => {
+                          const total = Math.max(1, message.poll_data!.total_votes);
+                          const pct =
+                            message.poll_data!.total_votes > 0
+                              ? Math.round((opt.count / total) * 100)
+                              : 0;
+                          const voted = Boolean(currentUserId && opt.votes.includes(currentUserId));
+                          return (
+                            <button
+                              key={opt.index}
+                              type="button"
+                              className={`poll-option-btn ${voted ? "voted" : ""}`}
+                              onClick={() => onVotePoll?.(message.poll_data!.poll_id, opt.index)}
+                            >
+                              <span
+                                className="poll-option-fill"
+                                style={{ width: `${pct}%` }}
+                                aria-hidden="true"
+                              />
+                              <span className="poll-option-label">
+                                {voted ? "✓ " : ""}
+                                {opt.text}
+                              </span>
+                              <span className="poll-option-stats">
+                                {opt.count} ({pct}%)
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                      <div className="poll-card-footer">
+                        {message.poll_data.total_votes}{" "}
+                        {message.poll_data.total_votes === 1 ? "vote" : "votes"} · Click an option to
+                        vote
+                      </div>
                     </div>
                   )}
 

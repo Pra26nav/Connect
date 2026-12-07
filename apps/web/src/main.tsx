@@ -4,6 +4,9 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import "@connect/design-tokens/tokens.css";
 import "./styles.css";
 import { App } from "./App";
+import { registerPwaServiceWorker } from "./lib/pwa";
+
+registerPwaServiceWorker();
 
 const queryClient = new QueryClient({
   defaultOptions: {

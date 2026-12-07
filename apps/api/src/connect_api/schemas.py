@@ -8,6 +8,9 @@ from connect_api.models import (
     LastMessageSummary,
     LinkUnfurl,
     MessageAttachment,
+    MessageKind,
+    ScheduledMessageKind,
+    ScheduledMessageStatus,
     WorkspacePlan,
     WorkspaceRole,
     WorkspaceTheme,
@@ -145,6 +148,10 @@ class MessageOut(BaseModel):
     reactions: dict[str, int] = Field(default_factory=dict)
     attachments: list[MessageAttachment] = Field(default_factory=list)
     unfurls: list[LinkUnfurl] = Field(default_factory=list)
+    bot_name: str | None = None
+    message_kind: MessageKind = "default"
+    poll_id: str | None = None
+    poll_data: dict[str, Any] | None = None
     schema_version: int = 1
     edited_at: datetime | None = None
     deleted_at: datetime | None = None
@@ -291,6 +298,137 @@ class AdminAnalyticsOut(BaseModel):
     days: list[DailyAnalyticsPointOut]
     busiest_channels: list[ChannelActivityOut]
     totals: AnalyticsTotalsOut
+
+
+class SlashCommandIn(BaseModel):
+    command_text: str = Field(min_length=1, max_length=2000)
+    client_msg_id: str | None = Field(default=None, min_length=1, max_length=128)
+    thread_root_id: str | None = None
+
+
+class PollVoteIn(BaseModel):
+    option_index: int = Field(ge=0, le=9)
+
+
+class PollOptionOut(BaseModel):
+    index: int
+    text: str
+    votes: list[str]
+    count: int
+
+
+class PollOut(BaseModel):
+    id: str
+    workspace_id: str
+    channel_id: str
+    message_id: str | None = None
+    question: str
+    options: list[PollOptionOut]
+    total_votes: int
+    closed: bool = False
+
+
+class ScheduledMessageIn(BaseModel):
+    channel_id: str
+    text: str = Field(min_length=1, max_length=4000)
+    run_at: datetime
+    kind: ScheduledMessageKind = "scheduled"
+    thread_root_id: str | None = None
+    client_msg_id: str | None = Field(default=None, min_length=1, max_length=128)
+
+
+class ScheduledMessageOut(BaseModel):
+    id: str
+    workspace_id: str
+    channel_id: str
+    user_id: str
+    text: str
+    kind: ScheduledMessageKind
+    thread_root_id: str | None = None
+    run_at: datetime
+    status: ScheduledMessageStatus
+    sent_message_id: str | None = None
+    error: str | None = None
+    created_at: datetime
+
+
+class SlashCommandOut(BaseModel):
+    command: Literal["poll", "remind", "giphy"]
+    status: Literal["posted", "scheduled"]
+    detail: str
+    message: MessageOut | None = None
+    scheduled_message: ScheduledMessageOut | None = None
+
+
+class DraftUpsertIn(BaseModel):
+    channel_id: str
+    thread_root_id: str | None = None
+    text: str = Field(max_length=4000)
+
+
+class DraftOut(BaseModel):
+    id: str
+    workspace_id: str
+    channel_id: str
+    user_id: str
+    thread_root_id: str | None = None
+    text: str
+    updated_at: datetime
+
+
+class CreateWebhookIn(BaseModel):
+    channel_id: str
+    name: str = Field(min_length=1, max_length=80)
+    description: str | None = Field(default=None, max_length=200)
+
+
+class WebhookOut(BaseModel):
+    id: str
+    workspace_id: str
+    channel_id: str
+    name: str
+    description: str | None = None
+    secret_preview: str
+    signing_secret: str | None = None
+    ingest_path: str
+    is_active: bool
+    last_triggered_at: datetime | None = None
+    created_at: datetime
+
+
+class WebhookIngestIn(BaseModel):
+    text: str = Field(min_length=1, max_length=4000)
+    username: str | None = Field(default=None, max_length=80)
+    thread_root_id: str | None = None
+
+
+class CreateApiKeyIn(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    scopes: list[str] = Field(default_factory=lambda: ["messages:write", "channels:read"])
+    rate_limit_capacity: int = Field(default=30, ge=1, le=500)
+    rate_limit_refill_per_second: float = Field(default=1.0, gt=0.05, le=100.0)
+
+
+class ApiKeyOut(BaseModel):
+    id: str
+    workspace_id: str
+    name: str
+    key_prefix: str
+    raw_key: str | None = None
+    scopes: list[str]
+    rate_limit_capacity: int
+    rate_limit_refill_per_second: float
+    revoked: bool
+    last_used_at: datetime | None = None
+    created_at: datetime
+
+
+class ApiKeyMessageIn(BaseModel):
+    channel_id: str
+    text: str = Field(min_length=1, max_length=4000)
+    client_msg_id: str | None = Field(default=None, min_length=1, max_length=128)
+    thread_root_id: str | None = None
+    bot_name: str | None = Field(default=None, max_length=80)
 
 
 class HealthOut(BaseModel):

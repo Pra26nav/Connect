@@ -32,6 +32,15 @@ def test_app_registers_expected_routes() -> None:
     assert "/api/v1/channels/{channel_id}/mute" in openapi_paths
     assert "/api/v1/channels/{channel_id}/messages" in openapi_paths
     assert "/api/v1/channels/{channel_id}/messages/{message_id}/reactions" in openapi_paths
+    assert "/api/v1/channels/{channel_id}/commands" in openapi_paths
+    assert "/api/v1/channels/{channel_id}/polls/{poll_id}/vote" in openapi_paths
+    assert "/api/v1/scheduled-messages" in openapi_paths
+    assert "/api/v1/drafts" in openapi_paths
+    assert "/api/v1/webhooks" in openapi_paths
+    assert "/api/v1/webhooks/{webhook_id}/ingest" in openapi_paths
+    assert "/api/v1/api-keys" in openapi_paths
+    assert "/api/v1/bot/channels" in openapi_paths
+    assert "/api/v1/bot/messages" in openapi_paths
     ws_paths = {getattr(route, "path", None) for route in ws_router.routes}
     assert "/ws" in ws_paths
 

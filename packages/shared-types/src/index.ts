@@ -86,6 +86,23 @@ export interface LinkUnfurlDTO {
   site_name?: string | null;
 }
 
+export type MessageKind = "default" | "poll" | "giphy" | "webhook" | "reminder";
+
+export interface PollOptionSummaryDTO {
+  index: number;
+  text: string;
+  votes: string[];
+  count: number;
+}
+
+export interface PollDataDTO {
+  poll_id: string;
+  question: string;
+  options: PollOptionSummaryDTO[];
+  total_votes: number;
+  closed: boolean;
+}
+
 export interface MessageDTO {
   id: string;
   workspace_id: string;
@@ -98,6 +115,10 @@ export interface MessageDTO {
   reply_count: number;
   attachments: MessageAttachmentDTO[];
   unfurls?: LinkUnfurlDTO[];
+  bot_name?: string | null;
+  message_kind?: MessageKind;
+  poll_id?: string | null;
+  poll_data?: PollDataDTO | null;
   reactions: Record<string, number>;
   schema_version: number;
   edited_at?: string | null;
@@ -308,6 +329,119 @@ export interface AdminAnalyticsResponse {
   days: DailyAnalyticsPointDTO[];
   busiest_channels: ChannelActivityDTO[];
   totals: AnalyticsTotalsDTO;
+}
+
+export type ScheduledMessageKind = "scheduled" | "reminder";
+export type ScheduledMessageStatus = "pending" | "processing" | "sent" | "cancelled" | "failed";
+
+export interface ScheduledMessageDTO {
+  id: string;
+  workspace_id: string;
+  channel_id: string;
+  user_id: string;
+  text: string;
+  kind: ScheduledMessageKind;
+  thread_root_id?: string | null;
+  run_at: string;
+  status: ScheduledMessageStatus;
+  sent_message_id?: string | null;
+  error?: string | null;
+  created_at: string;
+}
+
+export interface CreateScheduledMessageRequest {
+  channel_id: string;
+  text: string;
+  run_at: string;
+  kind?: ScheduledMessageKind;
+  thread_root_id?: string | null;
+  client_msg_id?: string | null;
+}
+
+export interface SlashCommandRequest {
+  command_text: string;
+  client_msg_id?: string | null;
+  thread_root_id?: string | null;
+}
+
+export interface SlashCommandResponse {
+  command: "poll" | "remind" | "giphy";
+  status: "posted" | "scheduled";
+  detail: string;
+  message?: MessageDTO | null;
+  scheduled_message?: ScheduledMessageDTO | null;
+}
+
+export interface PollVoteRequest {
+  option_index: number;
+}
+
+export interface PollResponse {
+  id: string;
+  workspace_id: string;
+  channel_id: string;
+  message_id?: string | null;
+  question: string;
+  options: PollOptionSummaryDTO[];
+  total_votes: number;
+  closed: boolean;
+}
+
+export interface DraftDTO {
+  id: string;
+  workspace_id: string;
+  channel_id: string;
+  user_id: string;
+  thread_root_id?: string | null;
+  text: string;
+  updated_at: string;
+}
+
+export interface DraftUpsertRequest {
+  channel_id: string;
+  thread_root_id?: string | null;
+  text: string;
+}
+
+export interface WebhookDTO {
+  id: string;
+  workspace_id: string;
+  channel_id: string;
+  name: string;
+  description?: string | null;
+  secret_preview: string;
+  signing_secret?: string | null;
+  ingest_path: string;
+  is_active: boolean;
+  last_triggered_at?: string | null;
+  created_at: string;
+}
+
+export interface CreateWebhookRequest {
+  channel_id: string;
+  name: string;
+  description?: string | null;
+}
+
+export interface ApiKeyDTO {
+  id: string;
+  workspace_id: string;
+  name: string;
+  key_prefix: string;
+  raw_key?: string | null;
+  scopes: string[];
+  rate_limit_capacity: number;
+  rate_limit_refill_per_second: number;
+  revoked: boolean;
+  last_used_at?: string | null;
+  created_at: string;
+}
+
+export interface CreateApiKeyRequest {
+  name: string;
+  scopes?: string[];
+  rate_limit_capacity?: number;
+  rate_limit_refill_per_second?: number;
 }
 
 export interface HealthCheckResponse {

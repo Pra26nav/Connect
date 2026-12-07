@@ -63,6 +63,10 @@ def message_to_out(msg: Message) -> MessageOut:
         reactions=cleaned_reactions,
         attachments=msg.attachments,
         unfurls=msg.unfurls,
+        bot_name=msg.bot_name,
+        message_kind=msg.message_kind,
+        poll_id=msg.poll_id,
+        poll_data=msg.poll_data,
         schema_version=msg.schema_version,
         edited_at=msg.edited_at,
         deleted_at=msg.deleted_at,
@@ -81,6 +85,10 @@ async def send_channel_message(
     client_msg_id: str | None = None,
     thread_root_id: str | None = None,
     attachments: list[MessageAttachment] | None = None,
+    bot_name: str | None = None,
+    message_kind: str = "default",
+    poll_id: str | None = None,
+    poll_data: dict[str, Any] | None = None,
 ) -> tuple[MessageOut, bool]:
     """Send a message with client_msg_id idempotency, atomic seq, and orjson Pub/Sub publish."""
     if client_msg_id:
@@ -118,6 +126,10 @@ async def send_channel_message(
         client_msg_id=client_msg_id,
         thread_root_id=thread_root_id,
         attachments=attachments or [],
+        bot_name=bot_name,
+        message_kind=message_kind,  # type: ignore[arg-type]
+        poll_id=poll_id,
+        poll_data=poll_data,
     )
     try:
         inserted = await message_repo.insert(workspace_id, message)

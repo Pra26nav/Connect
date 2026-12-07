@@ -1,6 +1,6 @@
 import { FormEvent, useEffect, useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import type { WorkspaceDTO, WorkspaceThemeDTO } from "@connect/shared-types";
+import type { ChannelDTO, WorkspaceDTO, WorkspaceThemeDTO } from "@connect/shared-types";
 import { apiClient } from "../lib/api";
 import { applyWorkspaceThemeToRoot } from "../lib/themeInjector";
 import { Modal } from "./Modal";
@@ -9,6 +9,7 @@ interface AdminAnalyticsModalProps {
   open: boolean;
   workspaceSlug: string;
   accessToken: string;
+  channels: ChannelDTO[];
   initialTheme?: WorkspaceThemeDTO;
   onClose: () => void;
 }
@@ -27,13 +28,21 @@ export function AdminAnalyticsModal({
   open,
   workspaceSlug,
   accessToken,
+  channels,
   initialTheme,
   onClose,
 }: AdminAnalyticsModalProps) {
   const queryClient = useQueryClient();
-  const [tab, setTab] = useState<"analytics" | "theme">("analytics");
+  const [tab, setTab] = useState<"analytics" | "theme" | "integrations">("analytics");
   const [daysWindow, setDaysWindow] = useState<number>(14);
   const [hoverCell, setHoverCell] = useState<string | null>(null);
+  const [webhookName, setWebhookName] = useState("");
+  const [webhookChannelId, setWebhookChannelId] = useState("");
+  const [createdSecretBanner, setCreatedSecretBanner] = useState<string | null>(null);
+  const [apiKeyName, setApiKeyName] = useState("");
+  const [apiKeyCapacity, setApiKeyCapacity] = useState(30);
+  const [createdApiKeyBanner, setCreatedApiKeyBanner] = useState<string | null>(null);
+  const [integrationErr, setIntegrationErr] = useState<string | null>(null);
 
   const [themeDraft, setThemeDraft] = useState<WorkspaceThemeDTO>({
     accent_color: initialTheme?.accent_color ?? null,
@@ -57,13 +66,29 @@ export function AdminAnalyticsModal({
       });
       setThemeMsg(null);
       setThemeError(null);
+      setIntegrationErr(null);
+      if (!webhookChannelId && channels.length > 0) {
+        setWebhookChannelId(channels[0].id);
+      }
     }
-  }, [open, initialTheme]);
+  }, [open, initialTheme, channels, webhookChannelId]);
 
   const analyticsQuery = useQuery({
     queryKey: ["admin-analytics", workspaceSlug, daysWindow],
     queryFn: () => apiClient.getAdminAnalytics(workspaceSlug, accessToken, daysWindow),
     enabled: open && tab === "analytics",
+  });
+
+  const webhooksQuery = useQuery({
+    queryKey: ["webhooks", workspaceSlug],
+    queryFn: () => apiClient.listWebhooks(workspaceSlug, accessToken),
+    enabled: open && tab === "integrations",
+  });
+
+  const apiKeysQuery = useQuery({
+    queryKey: ["api-keys", workspaceSlug],
+    queryFn: () => apiClient.listApiKeys(workspaceSlug, accessToken),
+    enabled: open && tab === "integrations",
   });
 
   const data = analyticsQuery.data;
@@ -183,6 +208,15 @@ export function AdminAnalyticsModal({
           onClick={() => setTab("theme")}
         >
           🎨 Workspace Theme
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === "integrations"}
+          className={`ai-tab-btn ${tab === "integrations" ? "active" : ""}`}
+          onClick={() => setTab("integrations")}
+        >
+          🔌 Bots &amp; Webhooks
         </button>
       </div>
 
@@ -598,6 +632,184 @@ export function AdminAnalyticsModal({
             </button>
           </div>
         </form>
+      )}
+
+      {tab === "integrations" && (
+        <div className="integrations-admin-body">
+          {integrationErr && (
+            <div className="pane-error" role="alert">
+              {integrationErr}
+            </div>
+          )}
+
+          <section className="chart-card">
+            <div className="chart-header">
+              <h3>Incoming HMAC Webhooks</h3>
+              <span className="chart-legend">Verify requests with X-Connect-Signature: sha256=...</span>
+            </div>
+            <form
+              className="integrations-inline-form"
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!webhookName.trim() || !webhookChannelId) return;
+                setIntegrationErr(null);
+                void apiClient
+                  .createWebhook(workspaceSlug, accessToken, {
+                    name: webhookName.trim(),
+                    channel_id: webhookChannelId,
+                  })
+                  .then((created) => {
+                    setWebhookName("");
+                    setCreatedSecretBanner(
+                      `Secret for "${created.name}": ${created.signing_secret ?? ""} (POST ${created.ingest_path})`
+                    );
+                    void webhooksQuery.refetch();
+                  })
+                  .catch((err) =>
+                    setIntegrationErr(err instanceof Error ? err.message : "Failed to create webhook")
+                  );
+              }}
+            >
+              <input
+                className="field-input"
+                placeholder="Webhook name (e.g. GitHub CI)"
+                value={webhookName}
+                onChange={(e) => setWebhookName(e.target.value)}
+              />
+              <select
+                className="field-input"
+                value={webhookChannelId}
+                onChange={(e) => setWebhookChannelId(e.target.value)}
+                aria-label="Target channel"
+              >
+                {channels.map((ch) => (
+                  <option key={ch.id} value={ch.id}>
+                    #{ch.slug}
+                  </option>
+                ))}
+              </select>
+              <button type="submit" className="btn-primary" disabled={!webhookName.trim()}>
+                Create Webhook
+              </button>
+            </form>
+
+            {createdSecretBanner && (
+              <div className="theme-success-banner secret-banner">{createdSecretBanner}</div>
+            )}
+
+            <div className="integrations-list">
+              {(webhooksQuery.data ?? []).map((wh) => (
+                <div key={wh.id} className="integration-row">
+                  <div>
+                    <strong>{wh.name}</strong>{" "}
+                    <span className="integration-meta">
+                      · #{channels.find((c) => c.id === wh.channel_id)?.slug ?? wh.channel_id} ·{" "}
+                      <code>{wh.secret_preview}</code> · <code>{wh.ingest_path}</code>
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    onClick={() =>
+                      void apiClient
+                        .deleteWebhook(workspaceSlug, accessToken, wh.id)
+                        .then(() => webhooksQuery.refetch())
+                    }
+                  >
+                    Delete
+                  </button>
+                </div>
+              ))}
+              {!webhooksQuery.isLoading && (webhooksQuery.data ?? []).length === 0 && (
+                <div className="palette-empty">No incoming webhooks configured yet.</div>
+              )}
+            </div>
+          </section>
+
+          <section className="chart-card">
+            <div className="chart-header">
+              <h3>Workspace Scoped API Keys</h3>
+              <span className="chart-legend">SHA-256 hashed · Redis token-bucket rate limit</span>
+            </div>
+            <form
+              className="integrations-inline-form"
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!apiKeyName.trim()) return;
+                setIntegrationErr(null);
+                void apiClient
+                  .createApiKey(workspaceSlug, accessToken, {
+                    name: apiKeyName.trim(),
+                    rate_limit_capacity: apiKeyCapacity,
+                  })
+                  .then((created) => {
+                    setApiKeyName("");
+                    setCreatedApiKeyBanner(
+                      `Copy API Key now (shown once): ${created.raw_key ?? ""}`
+                    );
+                    void apiKeysQuery.refetch();
+                  })
+                  .catch((err) =>
+                    setIntegrationErr(err instanceof Error ? err.message : "Failed to create API key")
+                  );
+              }}
+            >
+              <input
+                className="field-input"
+                placeholder="Bot / API key name"
+                value={apiKeyName}
+                onChange={(e) => setApiKeyName(e.target.value)}
+              />
+              <input
+                type="number"
+                min={1}
+                max={500}
+                className="field-input"
+                value={apiKeyCapacity}
+                onChange={(e) => setApiKeyCapacity(Number(e.target.value) || 30)}
+                aria-label="Rate limit burst capacity"
+                title="Token bucket burst capacity"
+              />
+              <button type="submit" className="btn-primary" disabled={!apiKeyName.trim()}>
+                Create Key
+              </button>
+            </form>
+
+            {createdApiKeyBanner && (
+              <div className="theme-success-banner secret-banner">{createdApiKeyBanner}</div>
+            )}
+
+            <div className="integrations-list">
+              {(apiKeysQuery.data ?? []).map((key) => (
+                <div key={key.id} className="integration-row">
+                  <div>
+                    <strong>{key.name}</strong>{" "}
+                    <span className="integration-meta">
+                      · <code>{key.key_prefix}…</code> · burst {key.rate_limit_capacity} req ·{" "}
+                      {key.revoked ? "REVOKED" : "Active"}
+                    </span>
+                  </div>
+                  {!key.revoked && (
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      onClick={() =>
+                        void apiClient
+                          .revokeApiKey(workspaceSlug, accessToken, key.id)
+                          .then(() => apiKeysQuery.refetch())
+                      }
+                    >
+                      Revoke
+                    </button>
+                  )}
+                </div>
+              ))}
+              {!apiKeysQuery.isLoading && (apiKeysQuery.data ?? []).length === 0 && (
+                <div className="palette-empty">No API keys created yet.</div>
+              )}
+            </div>
+          </section>
+        </div>
       )}
     </Modal>
   );

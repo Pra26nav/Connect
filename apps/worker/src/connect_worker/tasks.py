@@ -10,8 +10,9 @@ from connect_api.ai import index_channel_message_chunk
 from connect_api.config import get_settings
 from connect_api.db import clients
 from connect_api.models import Channel, Message, Notification, User
+from connect_api.scheduling import dispatch_due_scheduled_messages
 from connect_api.search import FILTERABLE_ATTRIBUTES, MEILI_MESSAGES_INDEX, SORTABLE_ATTRIBUTES
-from connect_api.ws.pubsub import room_key
+from connect_api.ws.pubsub import PubSubRoomManager, room_key
 from tenant_core import TenantScopedRepository
 
 from connect_worker.unfurl import SSRFBlockedError, fetch_unfurl_metadata
@@ -230,3 +231,11 @@ async def index_message_chunk(
         message_id=message_id,
         http_client=ctx.get("http_client"),
     )
+
+
+async def process_scheduled_messages(ctx: dict[str, Any]) -> dict[str, int]:
+    """ARQ cron job polling scheduled_msgs {status: pending, run_at <= now}."""
+    room_manager = ctx.get("room_manager") or PubSubRoomManager(
+        redis_getter=lambda: clients.redis_client
+    )
+    return await dispatch_due_scheduled_messages(room_manager=room_manager)

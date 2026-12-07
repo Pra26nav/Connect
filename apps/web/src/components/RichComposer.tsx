@@ -13,27 +13,63 @@ interface RichComposerProps {
   placeholder: string;
   disabled: boolean;
   canSend: boolean;
+  isOnline: boolean;
+  scheduledCount: number;
+  draftSyncedLabel?: string | null;
   members: WorkspaceMemberDTO[];
   channels: ChannelDTO[];
   onChange: (next: string) => void;
   onSubmit: (e: FormEvent) => void;
+  onSchedule: (runAtIso: string) => Promise<void>;
+  onOpenScheduledList: () => void;
   onArrowUpEmpty: () => void;
   onAttachClick: () => void;
 }
 
 type AutocompleteMatch =
-  | { kind: "mention"; key: string; label: string; sublabel: string }
-  | { kind: "channel"; key: string; label: string; sublabel: string };
+  | { kind: "mention" | "channel" | "command"; key: string; label: string; sublabel: string; insertText: string };
 
 interface ActiveToken {
-  trigger: "@" | "#";
+  trigger: "@" | "#" | "/";
   query: string;
   start: number;
   end: number;
 }
 
+const SLASH_COMMANDS: AutocompleteMatch[] = [
+  {
+    kind: "command",
+    key: "poll",
+    label: "/poll",
+    sublabel: "/poll Question | Option 1 | Option 2",
+    insertText: "/poll ",
+  },
+  {
+    kind: "command",
+    key: "remind",
+    label: "/remind",
+    sublabel: "/remind in 10m Check deploy",
+    insertText: "/remind in 10m ",
+  },
+  {
+    kind: "command",
+    key: "giphy",
+    label: "/giphy",
+    sublabel: "/giphy celebrate",
+    insertText: "/giphy ",
+  },
+];
+
 function detectActiveToken(text: string, caret: number): ActiveToken | null {
   const beforeCaret = text.slice(0, caret);
+  if (beforeCaret.startsWith("/") && !/\s/.test(beforeCaret)) {
+    return {
+      trigger: "/",
+      query: beforeCaret.slice(1).toLowerCase(),
+      start: 0,
+      end: caret,
+    };
+  }
   const match = /(?:^|\s)([@#])([a-zA-Z0-9_-]*)$/.exec(beforeCaret);
   if (!match) return null;
   const trigger = match[1] as "@" | "#";
@@ -42,15 +78,28 @@ function detectActiveToken(text: string, caret: number): ActiveToken | null {
   return { trigger, query, start, end: caret };
 }
 
+function defaultCustomLocalDatetime(): string {
+  const target = new Date(Date.now() + 30 * 60 * 1000);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${target.getFullYear()}-${pad(target.getMonth() + 1)}-${pad(target.getDate())}T${pad(
+    target.getHours()
+  )}:${pad(target.getMinutes())}`;
+}
+
 export function RichComposer({
   value,
   placeholder,
   disabled,
   canSend,
+  isOnline,
+  scheduledCount,
+  draftSyncedLabel,
   members,
   channels,
   onChange,
   onSubmit,
+  onSchedule,
+  onOpenScheduledList,
   onArrowUpEmpty,
   onAttachClick,
 }: RichComposerProps) {
@@ -58,6 +107,9 @@ export function RichComposer({
   const [caretPos, setCaretPos] = useState(0);
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [dismissedTokenStart, setDismissedTokenStart] = useState<number | null>(null);
+  const [scheduleOpen, setScheduleOpen] = useState(false);
+  const [customScheduleAt, setCustomScheduleAt] = useState<string>(defaultCustomLocalDatetime);
+  const [scheduling, setScheduling] = useState(false);
 
   const mentionTrie = useMemo(() => {
     const trie = new PrefixTrie<AutocompleteMatch>((item) => item.key);
@@ -69,6 +121,7 @@ export function RichComposer({
         key: username,
         label: `@${username}`,
         sublabel: `${displayName} · ${m.role}`,
+        insertText: `@${username} `,
       };
       trie.insert(username, item);
       trie.insert(displayName, item);
@@ -84,6 +137,7 @@ export function RichComposer({
         key: ch.slug,
         label: `#${ch.slug}`,
         sublabel: ch.topic ?? ch.channel_type,
+        insertText: `#${ch.slug} `,
       };
       trie.insert(ch.slug, item);
       trie.insert(ch.name, item);
@@ -95,6 +149,9 @@ export function RichComposer({
 
   const suggestions = useMemo(() => {
     if (!activeToken || dismissedTokenStart === activeToken.start) return [];
+    if (activeToken.trigger === "/") {
+      return SLASH_COMMANDS.filter((cmd) => cmd.key.startsWith(activeToken.query));
+    }
     return activeToken.trigger === "@"
       ? mentionTrie.search(activeToken.query, 6)
       : channelTrie.search(activeToken.query, 6);
@@ -119,7 +176,7 @@ export function RichComposer({
 
   const applySuggestion = (item: AutocompleteMatch) => {
     if (!activeToken) return;
-    const inserted = `${item.label} `;
+    const inserted = item.insertText;
     const next =
       value.slice(0, activeToken.start) + inserted + value.slice(activeToken.end);
     const nextCaret = activeToken.start + inserted.length;
@@ -200,14 +257,31 @@ export function RichComposer({
     }
   };
 
-  return (
-    <div className="rich-composer-wrap">
-      {suggestions.length > 0 && (
-        <div
-          className="autocomplete-popover"
-          role="listbox"
-          aria-label={activeToken?.trigger === "@" ? "Mention suggestions" : "Channel suggestions"}
-        >
+    const triggerSchedule = async (isoDate: string) => {
+      if (!value.trim() || scheduling) return;
+      setScheduling(true);
+      try {
+        await onSchedule(isoDate);
+        setScheduleOpen(false);
+      } finally {
+        setScheduling(false);
+      }
+    };
+
+    return (
+      <div className="rich-composer-wrap">
+        {suggestions.length > 0 && (
+          <div
+            className="autocomplete-popover"
+            role="listbox"
+            aria-label={
+              activeToken?.trigger === "/"
+                ? "Slash command suggestions"
+                : activeToken?.trigger === "@"
+                  ? "Mention suggestions"
+                  : "Channel suggestions"
+            }
+          >
           {suggestions.map((item, idx) => (
             <button
               key={item.key}
@@ -266,18 +340,102 @@ export function RichComposer({
             {"{ }"}
           </button>
           <span className="format-hint">
-            Type <code>@</code> or <code>#</code> for autocomplete · <code>Shift+Enter</code> for
-            newline
+            Type <code>@</code>, <code>#</code>, or <code>/poll</code> <code>/remind</code>{" "}
+            <code>/giphy</code>
           </span>
+          {draftSyncedLabel && <span className="draft-sync-badge">{draftSyncedLabel}</span>}
+          {scheduledCount > 0 && (
+            <button
+              type="button"
+              className="link-button scheduled-count-btn"
+              onClick={onOpenScheduledList}
+              title="View scheduled messages and reminders"
+            >
+              ⏰ {scheduledCount} scheduled
+            </button>
+          )}
         </div>
+
+        {scheduleOpen && (
+          <div className="schedule-popover" role="dialog" aria-label="Send later">
+            <div className="schedule-popover-header">
+              <strong>Send Later</strong>
+              <button
+                type="button"
+                className="link-button"
+                onClick={() => setScheduleOpen(false)}
+                aria-label="Close schedule picker"
+              >
+                ✕
+              </button>
+            </div>
+            <div className="schedule-presets">
+              <button
+                type="button"
+                className="btn-secondary"
+                disabled={!value.trim() || scheduling}
+                onClick={() =>
+                  void triggerSchedule(new Date(Date.now() + 15 * 60 * 1000).toISOString())
+                }
+              >
+                In 15 minutes
+              </button>
+              <button
+                type="button"
+                className="btn-secondary"
+                disabled={!value.trim() || scheduling}
+                onClick={() =>
+                  void triggerSchedule(new Date(Date.now() + 60 * 60 * 1000).toISOString())
+                }
+              >
+                In 1 hour
+              </button>
+              <button
+                type="button"
+                className="btn-secondary"
+                disabled={!value.trim() || scheduling}
+                onClick={() => {
+                  const tomorrow = new Date();
+                  tomorrow.setDate(tomorrow.getDate() + 1);
+                  tomorrow.setHours(9, 0, 0, 0);
+                  void triggerSchedule(tomorrow.toISOString());
+                }}
+              >
+                Tomorrow 9:00 AM
+              </button>
+            </div>
+            <div className="schedule-custom-row">
+              <input
+                type="datetime-local"
+                className="field-input"
+                value={customScheduleAt}
+                onChange={(e) => setCustomScheduleAt(e.target.value)}
+                aria-label="Custom schedule date and time"
+              />
+              <button
+                type="button"
+                className="btn-primary"
+                disabled={!value.trim() || !customScheduleAt || scheduling}
+                onClick={() => {
+                  const dt = new Date(customScheduleAt);
+                  if (!Number.isNaN(dt.getTime())) {
+                    void triggerSchedule(dt.toISOString());
+                  }
+                }}
+              >
+                {scheduling ? "Scheduling…" : "Schedule"}
+              </button>
+            </div>
+          </div>
+        )}
 
         <div className="composer-input-row">
           <button
             type="button"
             className="icon-button"
             onClick={onAttachClick}
-            disabled={disabled}
-            title="Attach file (or drag and drop)"
+            disabled={disabled || !isOnline}
+            title={isOnline ? "Attach file (or drag and drop)" : "Uploads require connection"}
             aria-label="Attach file"
           >
             📎
@@ -300,8 +458,21 @@ export function RichComposer({
             disabled={disabled}
             aria-label={placeholder}
           />
+          <button
+            type="button"
+            className="icon-button"
+            disabled={disabled || !isOnline}
+            onClick={() => {
+              setCustomScheduleAt(defaultCustomLocalDatetime());
+              setScheduleOpen((prev) => !prev);
+            }}
+            title="Send later (schedule message)"
+            aria-label="Send later"
+          >
+            ⏰
+          </button>
           <button className="composer-button" type="submit" disabled={!canSend || disabled}>
-            Send
+            {isOnline ? "Send" : "Queue"}
           </button>
         </div>
       </form>

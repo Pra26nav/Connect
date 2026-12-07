@@ -1,7 +1,7 @@
 import type { QueryClient } from "@tanstack/react-query";
 import type { ChannelDTO, LinkUnfurlDTO, MessageDTO } from "@connect/shared-types";
 
-export type OptimisticStatus = "sending" | "sent" | "failed";
+export type OptimisticStatus = "sending" | "queued" | "sent" | "failed";
 
 export interface ClientMessage extends MessageDTO {
   client_status?: OptimisticStatus;

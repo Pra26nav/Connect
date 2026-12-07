@@ -32,6 +32,11 @@ import {
   type MessagePageCache,
 } from "./lib/cache";
 import { applyWorkspaceThemeToRoot } from "./lib/themeInjector";
+import {
+  enqueueOutboxMessage,
+  flushOutboxQueue,
+  listOutboxMessages,
+} from "./lib/outbox";
 import { useRealtimeSync } from "./lib/ws";
 import { useAppStore, type ThemeMode } from "./stores/appStore";
 import { AdminAnalyticsModal } from "./components/AdminAnalyticsModal";
@@ -42,6 +47,7 @@ import { CreateChannelModal } from "./components/CreateChannelModal";
 import { InviteModal } from "./components/InviteModal";
 import { MessageList } from "./components/MessageList";
 import { RichComposer } from "./components/RichComposer";
+import { ScheduledModal } from "./components/ScheduledModal";
 import { ShortcutsModal } from "./components/ShortcutsModal";
 import { Sidebar } from "./components/Sidebar";
 import { ThreadPanel } from "./components/ThreadPanel";
@@ -87,7 +93,13 @@ export function App() {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [adminModalOpen, setAdminModalOpen] = useState(false);
+  const [scheduledModalOpen, setScheduledModalOpen] = useState(false);
   const [aiDrawerMode, setAiDrawerMode] = useState<AiDrawerMode>("closed");
+  const [isOnline, setIsOnline] = useState<boolean>(
+    typeof navigator !== "undefined" ? navigator.onLine : true
+  );
+  const [outboxCount, setOutboxCount] = useState(0);
+  const [draftSyncedLabel, setDraftSyncedLabel] = useState<string | null>(null);
   const [isDragOver, setIsDragOver] = useState(false);
   const [uploads, setUploads] = useState<
     Array<{
@@ -104,6 +116,8 @@ export function App() {
   const pendingAckTimers = useRef<Map<string, number>>(new Map());
   const typingTimeoutRef = useRef<number | null>(null);
   const lastTypingSentAtRef = useRef<number>(0);
+  const draftSyncTimerRef = useRef<number | null>(null);
+  const loadedDraftChannelRef = useRef<string | null>(null);
   const [unreadBoundaryByChannel, setUnreadBoundaryByChannel] = useState<
     Record<string, number | null>
   >({});
@@ -193,6 +207,29 @@ export function App() {
     enabled: Boolean(workspaceSlug && accessToken),
   });
 
+  const scheduledQuery = useQuery({
+    queryKey: ["scheduled", workspaceSlug],
+    queryFn: () => apiClient.listScheduledMessages(workspaceSlug!, accessToken!),
+    enabled: Boolean(workspaceSlug && accessToken),
+  });
+
+  const draftsQuery = useQuery({
+    queryKey: ["drafts", workspaceSlug],
+    queryFn: () => apiClient.listDrafts(workspaceSlug!, accessToken!),
+    enabled: Boolean(workspaceSlug && accessToken),
+  });
+
+  useEffect(() => {
+    const handleOnline = () => setIsOnline(true);
+    const handleOffline = () => setIsOnline(false);
+    window.addEventListener("online", handleOnline);
+    window.addEventListener("offline", handleOffline);
+    return () => {
+      window.removeEventListener("online", handleOnline);
+      window.removeEventListener("offline", handleOffline);
+    };
+  }, []);
+
   useEffect(() => {
     if (!workspaceSlug || !accessToken) {
       applyWorkspaceThemeToRoot(null);
@@ -224,9 +261,29 @@ export function App() {
       const res = await apiClient.listMessages(workspaceSlug!, accessToken!, activeChannelId!, {
         limit: 50,
       });
-      const chronological = sortMessagesChronologically(
-        res.items.map((m) => ({ ...m, client_status: "sent" as const }))
-      );
+      const queued = await listOutboxMessages(workspaceSlug!);
+      const channelQueued: ClientMessage[] = queued
+        .filter((q) => q.channel_id === activeChannelId && !q.thread_root_id)
+        .map((q) => ({
+          id: `optimistic:${q.client_msg_id}`,
+          workspace_id: q.workspace_id,
+          channel_id: q.channel_id,
+          seq: 0,
+          author_id: q.author_id,
+          text: q.text,
+          client_msg_id: q.client_msg_id,
+          thread_root_id: q.thread_root_id,
+          reply_count: 0,
+          attachments: q.attachments,
+          reactions: {},
+          schema_version: 1,
+          created_at: q.created_at,
+          client_status: "queued" as const,
+        }));
+      const chronological = sortMessagesChronologically([
+        ...res.items.map((m) => ({ ...m, client_status: "sent" as const })),
+        ...channelQueued,
+      ]);
       return {
         items: chronological,
         has_more: res.has_more,
@@ -276,6 +333,48 @@ export function App() {
       }
     },
   });
+
+  // Refresh outbox count and flush IndexedDB outbox queue when back online or WS connected
+  useEffect(() => {
+    if (!workspaceSlug || !accessToken) {
+      setOutboxCount(0);
+      return;
+    }
+    let active = true;
+    void listOutboxMessages(workspaceSlug).then((items) => {
+      if (active) setOutboxCount(items.length);
+    });
+    if (isOnline) {
+      void flushOutboxQueue(workspaceSlug, accessToken, queryClient, (remaining) => {
+        if (active) setOutboxCount(remaining);
+      }).then((flushed) => {
+        if (active && flushed > 0) {
+          announceAlert(`Synced ${flushed} offline queued ${flushed === 1 ? "message" : "messages"}`);
+        }
+      });
+    }
+    return () => {
+      active = false;
+    };
+  }, [workspaceSlug, accessToken, isOnline, wsStatus, queryClient, announceAlert]);
+
+  // Hydrate channel draft from server cross-device drafts on channel switch
+  useEffect(() => {
+    if (!activeChannelId) {
+      loadedDraftChannelRef.current = null;
+      setDraft("");
+      setDraftSyncedLabel(null);
+      return;
+    }
+    if (loadedDraftChannelRef.current !== activeChannelId && draftsQuery.data) {
+      loadedDraftChannelRef.current = activeChannelId;
+      const serverDraft = draftsQuery.data.find(
+        (d) => d.channel_id === activeChannelId && !d.thread_root_id
+      );
+      setDraft(serverDraft?.text ?? "");
+      setDraftSyncedLabel(serverDraft ? "Synced draft" : null);
+    }
+  }, [activeChannelId, draftsQuery.data]);
 
   // Seed last_seq into WebSocket client after initial REST load
   useEffect(() => {
@@ -390,6 +489,33 @@ export function App() {
         upsertOptimisticMessage(queryClient, workspaceSlug, activeChannelId, optimistic);
       }
 
+      // Offline-first PWA: if offline, persist directly to IndexedDB outbox queue
+      if (!isOnline) {
+        await enqueueOutboxMessage({
+          client_msg_id: clientMsgId,
+          workspace_slug: workspaceSlug,
+          workspace_id: activeWorkspaceId ?? "",
+          channel_id: activeChannelId,
+          author_id: currentUser.id,
+          text,
+          thread_root_id: threadRootId,
+          attachments,
+          created_at: new Date().toISOString(),
+          attempts: 0,
+        });
+        updateOptimisticStatus(
+          queryClient,
+          workspaceSlug,
+          activeChannelId,
+          clientMsgId,
+          "queued",
+          { threadRootId }
+        );
+        const queued = await listOutboxMessages(workspaceSlug);
+        setOutboxCount(queued.length);
+        return;
+      }
+
       // If attachments are present, send via REST so attachments are persisted directly
       const sentViaWs =
         attachments.length === 0 &&
@@ -439,7 +565,33 @@ export function App() {
           client_status: "sent",
         });
       } catch (err) {
-        const msg = err instanceof ApiError ? err.message : "Unable to reach server";
+        if (!(err instanceof ApiError)) {
+          await enqueueOutboxMessage({
+            client_msg_id: clientMsgId,
+            workspace_slug: workspaceSlug,
+            workspace_id: activeWorkspaceId ?? "",
+            channel_id: activeChannelId,
+            author_id: currentUser.id,
+            text,
+            thread_root_id: threadRootId,
+            attachments,
+            created_at: new Date().toISOString(),
+            attempts: 1,
+            last_error: err instanceof Error ? err.message : "Network error",
+          });
+          updateOptimisticStatus(
+            queryClient,
+            workspaceSlug,
+            activeChannelId,
+            clientMsgId,
+            "queued",
+            { threadRootId }
+          );
+          const queued = await listOutboxMessages(workspaceSlug);
+          setOutboxCount(queued.length);
+          return;
+        }
+        const msg = err.message;
         updateOptimisticStatus(
           queryClient,
           workspaceSlug,
@@ -457,6 +609,7 @@ export function App() {
       activeChannelId,
       activeWorkspaceId,
       currentUser,
+      isOnline,
       queryClient,
       socketClient,
       announceAlert,
@@ -543,13 +696,29 @@ export function App() {
     }
   };
 
+  const clearServerDraft = useCallback(
+    (channelId: string) => {
+      if (!workspaceSlug || !accessToken || !isOnline) return;
+      if (draftSyncTimerRef.current !== null) {
+        window.clearTimeout(draftSyncTimerRef.current);
+        draftSyncTimerRef.current = null;
+      }
+      setDraftSyncedLabel(null);
+      void apiClient
+        .upsertDraft(workspaceSlug, accessToken, { channel_id: channelId, text: "" })
+        .then(() => draftsQuery.refetch())
+        .catch(() => {});
+    },
+    [workspaceSlug, accessToken, isOnline, draftsQuery]
+  );
+
   const handleSubmitMessage = (e: FormEvent) => {
     e.preventDefault();
     const readyAttachments = uploads
       .filter((u) => u.status === "done" && u.attachment)
       .map((u) => u.attachment!);
     const trimmed = draft.trim() || (readyAttachments.length > 0 ? "Shared attachment" : "");
-    if (!trimmed || !activeChannelId) return;
+    if (!trimmed || !activeChannelId || !workspaceSlug || !accessToken) return;
     setDraft("");
     setUploads((prev) => prev.filter((u) => u.status === "uploading"));
     if (typingTimeoutRef.current !== null) {
@@ -557,13 +726,109 @@ export function App() {
       typingTimeoutRef.current = null;
     }
     socketClient?.sendFrame({ type: "typing.stop", channel_id: activeChannelId });
+    clearServerDraft(activeChannelId);
+
+    const isSlashCmd = /^\/(poll|remind|giphy)(\s|$)/i.test(trimmed);
+    if (isSlashCmd) {
+      void apiClient
+        .executeSlashCommand(workspaceSlug, accessToken, activeChannelId, {
+          command_text: trimmed,
+          client_msg_id: crypto.randomUUID(),
+        })
+        .then((res) => {
+          if (res.message) {
+            upsertOptimisticMessage(queryClient, workspaceSlug, activeChannelId, {
+              ...res.message,
+              client_status: "sent",
+            });
+          }
+          if (res.scheduled_message) {
+            void scheduledQuery.refetch();
+            announceAlert(res.detail);
+          }
+        })
+        .catch((err) => {
+          announceAlert(err instanceof Error ? err.message : "Slash command failed");
+        });
+      return;
+    }
+
     void dispatchOptimisticMessage(trimmed, { attachments: readyAttachments });
+  };
+
+  const handleScheduleMessage = async (runAtIso: string) => {
+    if (!workspaceSlug || !accessToken || !activeChannelId) return;
+    const trimmed = draft.trim();
+    if (!trimmed) return;
+    try {
+      await apiClient.createScheduledMessage(workspaceSlug, accessToken, {
+        channel_id: activeChannelId,
+        text: trimmed,
+        run_at: runAtIso,
+        kind: "scheduled",
+        client_msg_id: crypto.randomUUID(),
+      });
+      setDraft("");
+      clearServerDraft(activeChannelId);
+      await scheduledQuery.refetch();
+      announceAlert(`Scheduled message for ${new Date(runAtIso).toLocaleString()}`);
+    } catch (err) {
+      announceAlert(err instanceof Error ? err.message : "Failed to schedule message");
+    }
+  };
+
+  const handleVotePoll = async (pollId: string, optionIndex: number) => {
+    if (!workspaceSlug || !accessToken || !activeChannelId) return;
+    try {
+      const updated = await apiClient.votePoll(
+        workspaceSlug,
+        accessToken,
+        activeChannelId,
+        pollId,
+        optionIndex
+      );
+      const msgs = messagesQuery.data?.items ?? [];
+      const target = msgs.find((m) => m.poll_id === pollId);
+      if (target) {
+        applyUpdatedMessageToCache(queryClient, workspaceSlug, {
+          ...target,
+          poll_data: {
+            poll_id: updated.id,
+            question: updated.question,
+            options: updated.options,
+            total_votes: updated.total_votes,
+            closed: updated.closed,
+          },
+        });
+      }
+    } catch (err) {
+      announceAlert(err instanceof Error ? err.message : "Vote failed");
+    }
   };
 
   const handleDraftChange = (val: string) => {
     setDraft(val);
-    if (!activeChannelId || !socketClient) return;
+    if (!activeChannelId) return;
 
+    if (workspaceSlug && accessToken && isOnline) {
+      if (draftSyncTimerRef.current !== null) {
+        window.clearTimeout(draftSyncTimerRef.current);
+      }
+      const targetChannelId = activeChannelId;
+      draftSyncTimerRef.current = window.setTimeout(() => {
+        void apiClient
+          .upsertDraft(workspaceSlug, accessToken, {
+            channel_id: targetChannelId,
+            text: val,
+          })
+          .then((saved) => {
+            setDraftSyncedLabel(saved ? "Draft saved" : null);
+          })
+          .catch(() => {});
+      }, 700);
+    }
+
+    if (!socketClient) return;
     const now = Date.now();
     if (val.trim() && now - lastTypingSentAtRef.current >= 3000) {
       lastTypingSentAtRef.current = now;
@@ -959,6 +1224,16 @@ export function App() {
           </div>
         </header>
 
+        {(!isOnline || outboxCount > 0) && (
+          <div className="offline-sync-banner" role="status">
+            <span>
+              {!isOnline
+                ? `Offline mode — ${outboxCount} message${outboxCount === 1 ? "" : "s"} queued locally in IndexedDB`
+                : `Syncing ${outboxCount} queued offline message${outboxCount === 1 ? "" : "s"}…`}
+            </span>
+          </div>
+        )}
+
         {activeChannel && !activeChannel.is_member && activeChannel.channel_type === "public" && (
           <div className="join-banner">
             <span>You are previewing #{activeChannel.name}.</span>
@@ -1007,6 +1282,7 @@ export function App() {
           onCancelEdit={() => setEditingMessageId(null)}
           onSaveEdit={handleSaveEdit}
           onDeleteMessage={(messageId) => void handleDeleteMessage(messageId)}
+          onVotePoll={(pollId, optionIndex) => void handleVotePoll(pollId, optionIndex)}
         />
 
         <div className="typing-indicator" aria-live="polite">
@@ -1061,7 +1337,7 @@ export function App() {
             value={draft}
             placeholder={
               activeChannel
-                ? `Message #${activeChannel.name} (supports Markdown, @mentions, #channels)`
+                ? `Message #${activeChannel.name} (supports Markdown, @mentions, #channels, /poll, /remind, /giphy)`
                 : "Select a channel..."
             }
             disabled={!activeChannelId}
@@ -1069,10 +1345,15 @@ export function App() {
               Boolean(draft.trim() || uploads.some((u) => u.status === "done")) &&
               Boolean(activeChannelId)
             }
+            isOnline={isOnline}
+            scheduledCount={scheduledQuery.data?.length ?? 0}
+            draftSyncedLabel={draftSyncedLabel}
             members={membersQuery.data ?? []}
             channels={channelsQuery.data ?? []}
             onChange={handleDraftChange}
             onSubmit={handleSubmitMessage}
+            onSchedule={handleScheduleMessage}
+            onOpenScheduledList={() => setScheduledModalOpen(true)}
             onArrowUpEmpty={handleComposerArrowUpEmpty}
             onAttachClick={() => fileInputRef.current?.click()}
           />
@@ -1207,8 +1488,21 @@ export function App() {
         open={adminModalOpen}
         workspaceSlug={workspaceSlug}
         accessToken={accessToken}
+        channels={channelsQuery.data ?? []}
         initialTheme={activeWorkspace?.theme}
         onClose={() => setAdminModalOpen(false)}
+      />
+
+      <ScheduledModal
+        open={scheduledModalOpen}
+        items={scheduledQuery.data ?? []}
+        channels={channelsQuery.data ?? []}
+        loading={scheduledQuery.isLoading}
+        onCancelItem={async (scheduledId) => {
+          await apiClient.cancelScheduledMessage(workspaceSlug, accessToken, scheduledId);
+          await scheduledQuery.refetch();
+        }}
+        onClose={() => setScheduledModalOpen(false)}
       />
     </div>
   );

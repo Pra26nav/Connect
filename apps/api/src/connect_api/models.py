@@ -11,6 +11,9 @@ WorkspaceRole = Literal["owner", "admin", "member", "guest"]
 WorkspacePlan = Literal["free", "pro", "enterprise"]
 ChannelType = Literal["public", "private", "dm", "group_dm"]
 AnalyticsEventType = Literal["message.sent", "reaction.added", "upload.presigned", "channel.joined"]
+MessageKind = Literal["default", "poll", "giphy", "webhook", "reminder"]
+ScheduledMessageKind = Literal["scheduled", "reminder"]
+ScheduledMessageStatus = Literal["pending", "processing", "sent", "cancelled", "failed"]
 
 _HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
 
@@ -196,6 +199,10 @@ class Message(TenantDocument):
     reactions: dict[str, int] = Field(default_factory=dict)
     attachments: list[MessageAttachment] = Field(default_factory=list)
     unfurls: list[LinkUnfurl] = Field(default_factory=list)
+    bot_name: str | None = None
+    message_kind: MessageKind = "default"
+    poll_id: str | None = None
+    poll_data: dict[str, Any] | None = None
     schema_version: int = 1
     edited_at: datetime | None = None
     deleted_at: datetime | None = None
@@ -415,6 +422,146 @@ class AuditEvent(TenantDocument):
         )
 
 
+class Poll(TenantDocument):
+    channel_id: str
+    message_id: str | None = None
+    created_by: str
+    question: str
+    options: list[str]
+    votes: dict[str, list[str]] = Field(default_factory=dict)
+    closed: bool = False
+    created_at: datetime = Field(default_factory=utc_now)
+
+    class Settings:
+        name = "polls"
+        indexes = [
+            IndexModel(
+                [
+                    ("workspace_id", ASCENDING),
+                    ("channel_id", ASCENDING),
+                    ("created_at", DESCENDING),
+                ],
+                name="idx_workspace_channel_polls",
+            ),
+            IndexModel(
+                [("workspace_id", ASCENDING), ("message_id", ASCENDING)],
+                name="idx_workspace_message_poll",
+            ),
+        ]
+
+
+class ScheduledMessage(TenantDocument):
+    channel_id: str
+    user_id: str
+    text: str
+    kind: ScheduledMessageKind = "scheduled"
+    thread_root_id: str | None = None
+    client_msg_id: str | None = None
+    run_at: datetime
+    status: ScheduledMessageStatus = "pending"
+    sent_message_id: str | None = None
+    error: str | None = None
+    created_at: datetime = Field(default_factory=utc_now)
+    updated_at: datetime = Field(default_factory=utc_now)
+
+    class Settings:
+        name = "scheduled_msgs"
+        indexes = [
+            IndexModel(
+                [("status", ASCENDING), ("run_at", ASCENDING)],
+                name="idx_scheduled_status_run_at",
+            ),
+            IndexModel(
+                [
+                    ("workspace_id", ASCENDING),
+                    ("user_id", ASCENDING),
+                    ("status", ASCENDING),
+                    ("run_at", ASCENDING),
+                ],
+                name="idx_workspace_user_scheduled",
+            ),
+            IndexModel(
+                [("workspace_id", ASCENDING), ("channel_id", ASCENDING), ("status", ASCENDING)],
+                name="idx_workspace_channel_scheduled",
+            ),
+        ]
+
+
+class MessageDraft(TenantDocument):
+    channel_id: str
+    user_id: str
+    thread_root_id: str | None = None
+    text: str = ""
+    updated_at: datetime = Field(default_factory=utc_now)
+
+    class Settings:
+        name = "drafts"
+        indexes = [
+            IndexModel(
+                [
+                    ("workspace_id", ASCENDING),
+                    ("user_id", ASCENDING),
+                    ("channel_id", ASCENDING),
+                    ("thread_root_id", ASCENDING),
+                ],
+                unique=True,
+                name="uniq_workspace_user_channel_draft",
+            ),
+        ]
+
+
+class IncomingWebhook(TenantDocument):
+    channel_id: str
+    name: str
+    description: str | None = None
+    created_by: str
+    signing_secret: str
+    secret_preview: str
+    is_active: bool = True
+    last_triggered_at: datetime | None = None
+    created_at: datetime = Field(default_factory=utc_now)
+
+    class Settings:
+        name = "webhooks"
+        indexes = [
+            IndexModel(
+                [
+                    ("workspace_id", ASCENDING),
+                    ("channel_id", ASCENDING),
+                    ("created_at", DESCENDING),
+                ],
+                name="idx_workspace_channel_webhooks",
+            ),
+        ]
+
+
+class WorkspaceApiKey(TenantDocument):
+    name: str
+    key_prefix: str
+    key_hash: str
+    scopes: list[str] = Field(default_factory=lambda: ["messages:write", "channels:read"])
+    created_by: str
+    rate_limit_capacity: int = 30
+    rate_limit_refill_per_second: float = 1.0
+    revoked: bool = False
+    last_used_at: datetime | None = None
+    created_at: datetime = Field(default_factory=utc_now)
+
+    class Settings:
+        name = "api_keys"
+        indexes = [
+            IndexModel(
+                [("key_hash", ASCENDING)],
+                unique=True,
+                name="uniq_api_key_hash",
+            ),
+            IndexModel(
+                [("workspace_id", ASCENDING), ("created_at", DESCENDING)],
+                name="idx_workspace_api_keys",
+            ),
+        ]
+
+
 ALL_DOCUMENTS: list[type[Document]] = [
     Workspace,
     User,
@@ -424,6 +571,11 @@ ALL_DOCUMENTS: list[type[Document]] = [
     Message,
     MessageChunk,
     Reaction,
+    Poll,
+    ScheduledMessage,
+    MessageDraft,
+    IncomingWebhook,
+    WorkspaceApiKey,
     Notification,
     AuditEvent,
     DailyWorkspaceStats,

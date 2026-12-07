@@ -9,6 +9,7 @@ from fastapi import (
     APIRouter,
     Cookie,
     Depends,
+    Header,
     HTTPException,
     Query,
     Request,
@@ -16,7 +17,9 @@ from fastapi import (
     status,
 )
 from fastapi.responses import StreamingResponse
-from pymongo import DESCENDING
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from pydantic import ValidationError
+from pymongo import ASCENDING, DESCENDING
 from tenant_core import TenantScopedRepository
 
 from connect_api.ai import stream_ask_workspace_sse, stream_catch_me_up_sse
@@ -30,30 +33,49 @@ from connect_api.deps import (
     get_tenant_workspace_id,
     require_permission,
 )
+from connect_api.integrations import (
+    execute_slash_command,
+    generate_api_key,
+    generate_webhook_secret,
+    hash_api_key,
+    scheduled_to_out,
+    verify_webhook_signature,
+    vote_on_poll,
+)
 from connect_api.models import (
     AuditEvent,
     Channel,
     ChannelMember,
+    IncomingWebhook,
     Membership,
     Message,
+    MessageDraft,
     Notification,
+    ScheduledMessage,
     User,
     Workspace,
+    WorkspaceApiKey,
     WorkspaceInvite,
     WorkspaceTheme,
 )
-from connect_api.ratelimit import rate_limit
+from connect_api.ratelimit import consume_token_bucket, rate_limit
 from connect_api.schemas import (
     AdminAnalyticsOut,
+    ApiKeyMessageIn,
+    ApiKeyOut,
     AskWorkspaceIn,
     AuditEventOut,
     AuthTokenOut,
     ChannelMemberOut,
     ChannelOut,
+    CreateApiKeyIn,
     CreateChannelIn,
     CreateInviteIn,
     CreateMessageIn,
+    CreateWebhookIn,
     CursorPageOut,
+    DraftOut,
+    DraftUpsertIn,
     HealthOut,
     InviteOut,
     LoginRequest,
@@ -63,15 +85,23 @@ from connect_api.schemas import (
     MessageOut,
     MuteChannelIn,
     NotificationOut,
+    PollOut,
+    PollVoteIn,
     PresenceOut,
     PresignUploadIn,
     PresignUploadOut,
     ReactionToggleOut,
     RegisterRequest,
+    ScheduledMessageIn,
+    ScheduledMessageOut,
     SearchOut,
+    SlashCommandIn,
+    SlashCommandOut,
     ToggleReactionIn,
     UpdateMessageIn,
     UserOut,
+    WebhookIngestIn,
+    WebhookOut,
     WorkspaceOut,
     WorkspaceThemeUpdateIn,
 )
@@ -103,6 +133,11 @@ message_repo = TenantScopedRepository(Message)
 invite_repo = TenantScopedRepository(WorkspaceInvite)
 notification_repo = TenantScopedRepository(Notification)
 audit_repo = TenantScopedRepository(AuditEvent)
+scheduled_repo = TenantScopedRepository(ScheduledMessage)
+draft_repo = TenantScopedRepository(MessageDraft)
+webhook_repo = TenantScopedRepository(IncomingWebhook)
+api_key_repo = TenantScopedRepository(WorkspaceApiKey)
+_bot_bearer_scheme = HTTPBearer(auto_error=False)
 
 
 def _slugify(value: str) -> str:
@@ -1255,3 +1290,613 @@ async def toggle_reaction(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)
         ) from exc
+
+
+# --- Slash Commands & Polls ---
+
+
+@router.post(
+    "/api/v1/channels/{channel_id}/commands",
+    response_model=SlashCommandOut,
+    tags=["integrations"],
+)
+async def run_slash_command(
+    channel_id: str,
+    payload: SlashCommandIn,
+    auth: AuthContext = Depends(require_permission(Permission.MESSAGE_SEND)),
+    _rl: AuthContext = Depends(rate_limit("slash_commands", capacity=20, refill_per_second=1.0)),
+) -> SlashCommandOut:
+    await _assert_channel_access(auth, channel_id)
+    try:
+        return await execute_slash_command(
+            workspace_id=auth.workspace_id,
+            channel_id=channel_id,
+            user_id=auth.user_id,
+            command_text=payload.command_text,
+            room_manager=room_manager,
+            client_msg_id=payload.client_msg_id,
+            thread_root_id=payload.thread_root_id,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except LookupError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+
+@router.post(
+    "/api/v1/channels/{channel_id}/polls/{poll_id}/vote",
+    response_model=PollOut,
+    tags=["integrations"],
+)
+async def vote_poll(
+    channel_id: str,
+    poll_id: str,
+    payload: PollVoteIn,
+    auth: AuthContext = Depends(require_permission(Permission.MESSAGE_REACT)),
+) -> PollOut:
+    await _assert_channel_access(auth, channel_id)
+    try:
+        return await vote_on_poll(
+            workspace_id=auth.workspace_id,
+            channel_id=channel_id,
+            poll_id=poll_id,
+            user_id=auth.user_id,
+            option_index=payload.option_index,
+            room_manager=room_manager,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except LookupError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+
+# --- Scheduled Messages & Cross-Device Drafts ---
+
+
+@router.get(
+    "/api/v1/scheduled-messages",
+    response_model=list[ScheduledMessageOut],
+    tags=["scheduling"],
+)
+async def list_scheduled_messages(
+    include_completed: bool = Query(default=False),
+    auth: AuthContext = Depends(get_current_auth),
+) -> list[ScheduledMessageOut]:
+    query: dict[str, object] = {"user_id": auth.user_id}
+    if not include_completed:
+        query["status"] = {"$in": ["pending", "processing"]}
+    rows = await scheduled_repo.find_many(
+        auth.workspace_id,
+        query,
+        sort=[("run_at", ASCENDING)],
+        limit=100,
+    )
+    return [scheduled_to_out(row) for row in rows]
+
+
+@router.post(
+    "/api/v1/scheduled-messages",
+    response_model=ScheduledMessageOut,
+    status_code=status.HTTP_201_CREATED,
+    tags=["scheduling"],
+)
+async def create_scheduled_message(
+    payload: ScheduledMessageIn,
+    auth: AuthContext = Depends(require_permission(Permission.MESSAGE_SEND)),
+) -> ScheduledMessageOut:
+    await _assert_channel_access(auth, payload.channel_id)
+    run_at = payload.run_at
+    if run_at.tzinfo is None:
+        run_at = run_at.replace(tzinfo=UTC)
+    run_at_utc = run_at.astimezone(UTC)
+    if run_at_utc <= datetime.now(UTC) - timedelta(seconds=5):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Scheduled time must be in the future",
+        )
+    doc = ScheduledMessage(
+        workspace_id=auth.workspace_id,
+        channel_id=payload.channel_id,
+        user_id=auth.user_id,
+        text=payload.text,
+        kind=payload.kind,
+        thread_root_id=payload.thread_root_id,
+        client_msg_id=payload.client_msg_id,
+        run_at=run_at_utc,
+        status="pending",
+    )
+    inserted = await scheduled_repo.insert(auth.workspace_id, doc)
+    return scheduled_to_out(inserted)
+
+
+@router.delete(
+    "/api/v1/scheduled-messages/{scheduled_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    tags=["scheduling"],
+)
+async def cancel_scheduled_message(
+    scheduled_id: str,
+    auth: AuthContext = Depends(get_current_auth),
+) -> None:
+    try:
+        sched_oid = PydanticObjectId(scheduled_id)
+    except Exception as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid id") from exc
+
+    existing = await scheduled_repo.find_one(
+        auth.workspace_id,
+        {"_id": sched_oid, "user_id": auth.user_id},
+    )
+    if existing is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Scheduled message not found"
+        )
+    if existing.status not in {"pending", "failed"}:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Cannot cancel scheduled message with status '{existing.status}'",
+        )
+    await scheduled_repo.update_by_id(
+        auth.workspace_id,
+        scheduled_id,
+        {"$set": {"status": "cancelled", "updated_at": datetime.now(UTC)}},
+    )
+
+
+def _draft_to_out(doc: MessageDraft) -> DraftOut:
+    return DraftOut(
+        id=str(doc.id),
+        workspace_id=doc.workspace_id,
+        channel_id=doc.channel_id,
+        user_id=doc.user_id,
+        thread_root_id=doc.thread_root_id,
+        text=doc.text,
+        updated_at=doc.updated_at,
+    )
+
+
+@router.get("/api/v1/drafts", response_model=list[DraftOut], tags=["scheduling"])
+async def list_drafts(auth: AuthContext = Depends(get_current_auth)) -> list[DraftOut]:
+    rows = await draft_repo.find_many(
+        auth.workspace_id,
+        {"user_id": auth.user_id, "text": {"$ne": ""}},
+        sort=[("updated_at", DESCENDING)],
+        limit=100,
+    )
+    return [_draft_to_out(r) for r in rows]
+
+
+@router.put("/api/v1/drafts", response_model=DraftOut | None, tags=["scheduling"])
+async def upsert_draft(
+    payload: DraftUpsertIn,
+    auth: AuthContext = Depends(get_current_auth),
+) -> DraftOut | None:
+    await _assert_channel_access(auth, payload.channel_id)
+    existing = await draft_repo.find_one(
+        auth.workspace_id,
+        {
+            "user_id": auth.user_id,
+            "channel_id": payload.channel_id,
+            "thread_root_id": payload.thread_root_id,
+        },
+    )
+    cleaned = payload.text.strip()
+    if not cleaned:
+        if existing is not None:
+            await draft_repo.delete_by_id(auth.workspace_id, existing.id)
+        return None
+
+    now = datetime.now(UTC)
+    if existing is None:
+        created = await draft_repo.insert(
+            auth.workspace_id,
+            MessageDraft(
+                workspace_id=auth.workspace_id,
+                user_id=auth.user_id,
+                channel_id=payload.channel_id,
+                thread_root_id=payload.thread_root_id,
+                text=payload.text,
+                updated_at=now,
+            ),
+        )
+        return _draft_to_out(created)
+
+    updated = await draft_repo.update_by_id(
+        auth.workspace_id,
+        existing.id,
+        {"$set": {"text": payload.text, "updated_at": now}},
+    )
+    return _draft_to_out(updated or existing)
+
+
+# --- Incoming HMAC-Signed Webhooks ---
+
+
+def _webhook_to_out(doc: IncomingWebhook, *, include_secret: bool = False) -> WebhookOut:
+    return WebhookOut(
+        id=str(doc.id),
+        workspace_id=doc.workspace_id,
+        channel_id=doc.channel_id,
+        name=doc.name,
+        description=doc.description,
+        secret_preview=doc.secret_preview,
+        signing_secret=doc.signing_secret if include_secret else None,
+        ingest_path=f"/api/v1/webhooks/{doc.id}/ingest",
+        is_active=doc.is_active,
+        last_triggered_at=doc.last_triggered_at,
+        created_at=doc.created_at,
+    )
+
+
+@router.get("/api/v1/webhooks", response_model=list[WebhookOut], tags=["webhooks"])
+async def list_webhooks(
+    auth: AuthContext = Depends(require_permission(Permission.WORKSPACE_MANAGE)),
+) -> list[WebhookOut]:
+    rows = await webhook_repo.find_many(
+        auth.workspace_id,
+        sort=[("created_at", DESCENDING)],
+        limit=100,
+    )
+    return [_webhook_to_out(w) for w in rows]
+
+
+@router.post(
+    "/api/v1/webhooks",
+    response_model=WebhookOut,
+    status_code=status.HTTP_201_CREATED,
+    tags=["webhooks"],
+)
+async def create_webhook(
+    request: Request,
+    payload: CreateWebhookIn,
+    auth: AuthContext = Depends(require_permission(Permission.WORKSPACE_MANAGE)),
+) -> WebhookOut:
+    await _assert_channel_access(auth, payload.channel_id)
+    secret, preview = generate_webhook_secret()
+    doc = IncomingWebhook(
+        workspace_id=auth.workspace_id,
+        channel_id=payload.channel_id,
+        name=payload.name,
+        description=payload.description,
+        created_by=auth.user_id,
+        signing_secret=secret,
+        secret_preview=preview,
+    )
+    inserted = await webhook_repo.insert(auth.workspace_id, doc)
+    await record_audit_event(
+        workspace_id=auth.workspace_id,
+        actor_id=auth.user_id,
+        action="webhook.created",
+        target_type="webhook",
+        target_id=str(inserted.id),
+        ip_address=request.client.host if request.client else None,
+        details={"channel_id": payload.channel_id, "name": payload.name},
+    )
+    return _webhook_to_out(inserted, include_secret=True)
+
+
+@router.delete(
+    "/api/v1/webhooks/{webhook_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    tags=["webhooks"],
+)
+async def delete_webhook(
+    request: Request,
+    webhook_id: str,
+    auth: AuthContext = Depends(require_permission(Permission.WORKSPACE_MANAGE)),
+) -> None:
+    deleted = await webhook_repo.delete_by_id(auth.workspace_id, webhook_id)
+    if deleted == 0:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Webhook not found")
+    await record_audit_event(
+        workspace_id=auth.workspace_id,
+        actor_id=auth.user_id,
+        action="webhook.deleted",
+        target_type="webhook",
+        target_id=webhook_id,
+        ip_address=request.client.host if request.client else None,
+    )
+
+
+@router.post(
+    "/api/v1/webhooks/{webhook_id}/ingest",
+    response_model=MessageOut,
+    status_code=status.HTTP_201_CREATED,
+    tags=["webhooks"],
+)
+async def ingest_webhook(
+    webhook_id: str,
+    request: Request,
+    response: Response,
+    x_connect_signature: str | None = Header(default=None),
+    x_hub_signature_256: str | None = Header(default=None),
+) -> MessageOut:
+    try:
+        webhook_oid = PydanticObjectId(webhook_id)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Webhook not found"
+        ) from exc
+
+    webhook = await IncomingWebhook.get(webhook_oid)
+    if webhook is None or not webhook.is_active:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Webhook not found")
+
+    resolved_workspace_id = getattr(request.state, "workspace_id", None)
+    if resolved_workspace_id is not None and str(resolved_workspace_id) != webhook.workspace_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Webhook does not belong to the resolved workspace",
+        )
+
+    raw_body = await request.body()
+    provided_sig = x_connect_signature or x_hub_signature_256
+    if not verify_webhook_signature(webhook.signing_secret, raw_body, provided_sig):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid HMAC webhook signature",
+        )
+
+    rl = await consume_token_bucket(
+        bucket="webhook",
+        workspace_id=webhook.workspace_id,
+        user_id=f"webhook:{webhook.id}",
+        capacity=30,
+        refill_per_second=1.0,
+    )
+    response.headers["X-RateLimit-Remaining"] = str(rl.remaining)
+    if not rl.allowed:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Webhook rate limit exceeded",
+            headers={
+                "Retry-After": str(rl.retry_after_seconds),
+                "X-RateLimit-Remaining": "0",
+            },
+        )
+
+    try:
+        payload = WebhookIngestIn.model_validate_json(raw_body)
+    except ValidationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Invalid webhook JSON payload",
+        ) from exc
+
+    msg_out, _ = await send_channel_message(
+        workspace_id=webhook.workspace_id,
+        channel_id=webhook.channel_id,
+        author_id=f"webhook:{webhook.id}",
+        text=payload.text,
+        room_manager=room_manager,
+        thread_root_id=payload.thread_root_id,
+        bot_name=payload.username or webhook.name,
+        message_kind="webhook",
+    )
+    await webhook_repo.update_by_id(
+        webhook.workspace_id,
+        webhook.id,
+        {"$set": {"last_triggered_at": datetime.now(UTC)}},
+    )
+    return msg_out
+
+
+# --- Workspace-Scoped Hashed API Keys & Rate-Limited Bot Endpoints ---
+
+
+def _api_key_to_out(doc: WorkspaceApiKey, *, raw_key: str | None = None) -> ApiKeyOut:
+    return ApiKeyOut(
+        id=str(doc.id),
+        workspace_id=doc.workspace_id,
+        name=doc.name,
+        key_prefix=doc.key_prefix,
+        raw_key=raw_key,
+        scopes=doc.scopes,
+        rate_limit_capacity=doc.rate_limit_capacity,
+        rate_limit_refill_per_second=doc.rate_limit_refill_per_second,
+        revoked=doc.revoked,
+        last_used_at=doc.last_used_at,
+        created_at=doc.created_at,
+    )
+
+
+async def get_api_key_auth(
+    request: Request,
+    response: Response,
+    x_api_key: str | None = Header(default=None),
+    credentials: HTTPAuthorizationCredentials | None = Depends(_bot_bearer_scheme),
+) -> WorkspaceApiKey:
+    raw_token = x_api_key
+    if not raw_token and credentials is not None and credentials.scheme.lower() == "bearer":
+        raw_token = credentials.credentials
+    if not raw_token or not raw_token.startswith("ck_live_"):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Valid workspace API key required",
+        )
+
+    digest = hash_api_key(raw_token.strip())
+    key_doc = await WorkspaceApiKey.find_one({"key_hash": digest})
+    if key_doc is None or key_doc.revoked:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or revoked API key",
+        )
+
+    resolved_workspace_id = getattr(request.state, "workspace_id", None)
+    if resolved_workspace_id is not None and str(resolved_workspace_id) != key_doc.workspace_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="API key does not belong to the resolved workspace",
+        )
+
+    rl = await consume_token_bucket(
+        bucket="api_key",
+        workspace_id=key_doc.workspace_id,
+        user_id=f"apikey:{key_doc.id}",
+        capacity=key_doc.rate_limit_capacity,
+        refill_per_second=key_doc.rate_limit_refill_per_second,
+    )
+    response.headers["X-RateLimit-Remaining"] = str(rl.remaining)
+    if not rl.allowed:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="API key rate limit exceeded",
+            headers={
+                "Retry-After": str(rl.retry_after_seconds),
+                "X-RateLimit-Remaining": "0",
+            },
+        )
+
+    await api_key_repo.update_by_id(
+        key_doc.workspace_id,
+        key_doc.id,
+        {"$set": {"last_used_at": datetime.now(UTC)}},
+    )
+    return key_doc
+
+
+@router.get("/api/v1/api-keys", response_model=list[ApiKeyOut], tags=["api-keys"])
+async def list_api_keys(
+    auth: AuthContext = Depends(require_permission(Permission.WORKSPACE_MANAGE)),
+) -> list[ApiKeyOut]:
+    rows = await api_key_repo.find_many(
+        auth.workspace_id,
+        sort=[("created_at", DESCENDING)],
+        limit=100,
+    )
+    return [_api_key_to_out(k) for k in rows]
+
+
+@router.post(
+    "/api/v1/api-keys",
+    response_model=ApiKeyOut,
+    status_code=status.HTTP_201_CREATED,
+    tags=["api-keys"],
+)
+async def create_api_key(
+    request: Request,
+    payload: CreateApiKeyIn,
+    auth: AuthContext = Depends(require_permission(Permission.WORKSPACE_MANAGE)),
+) -> ApiKeyOut:
+    raw_key, key_prefix, key_hash = generate_api_key()
+    doc = WorkspaceApiKey(
+        workspace_id=auth.workspace_id,
+        name=payload.name,
+        key_prefix=key_prefix,
+        key_hash=key_hash,
+        scopes=payload.scopes,
+        created_by=auth.user_id,
+        rate_limit_capacity=payload.rate_limit_capacity,
+        rate_limit_refill_per_second=payload.rate_limit_refill_per_second,
+    )
+    inserted = await api_key_repo.insert(auth.workspace_id, doc)
+    await record_audit_event(
+        workspace_id=auth.workspace_id,
+        actor_id=auth.user_id,
+        action="api_key.created",
+        target_type="api_key",
+        target_id=str(inserted.id),
+        ip_address=request.client.host if request.client else None,
+        details={"name": payload.name, "key_prefix": key_prefix, "scopes": payload.scopes},
+    )
+    return _api_key_to_out(inserted, raw_key=raw_key)
+
+
+@router.delete(
+    "/api/v1/api-keys/{key_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    tags=["api-keys"],
+)
+async def revoke_api_key(
+    request: Request,
+    key_id: str,
+    auth: AuthContext = Depends(require_permission(Permission.WORKSPACE_MANAGE)),
+) -> None:
+    updated = await api_key_repo.update_by_id(
+        auth.workspace_id,
+        key_id,
+        {"$set": {"revoked": True}},
+    )
+    if updated is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="API key not found")
+    await record_audit_event(
+        workspace_id=auth.workspace_id,
+        actor_id=auth.user_id,
+        action="api_key.revoked",
+        target_type="api_key",
+        target_id=key_id,
+        ip_address=request.client.host if request.client else None,
+    )
+
+
+@router.get("/api/v1/bot/channels", response_model=list[ChannelOut], tags=["bot"])
+async def bot_list_channels(
+    key_doc: WorkspaceApiKey = Depends(get_api_key_auth),
+) -> list[ChannelOut]:
+    if "channels:read" not in key_doc.scopes:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="API key lacks 'channels:read' scope",
+        )
+    channels = await channel_repo.find_many(
+        key_doc.workspace_id,
+        {"channel_type": "public", "is_private": False},
+        sort=[("created_at", ASCENDING)],
+    )
+    return [
+        ChannelOut(
+            id=str(ch.id),
+            workspace_id=ch.workspace_id,
+            name=ch.name,
+            slug=ch.slug,
+            topic=ch.topic,
+            description=ch.description,
+            channel_type=ch.channel_type,
+            is_private=ch.is_private,
+            last_seq=ch.last_seq,
+            last_message=ch.last_message,
+            dm_participant_ids=ch.dm_participant_ids,
+            last_read_seq=0,
+            unread_count=ch.last_seq,
+            is_member=True,
+            muted=False,
+            created_by=ch.created_by,
+            created_at=ch.created_at,
+        )
+        for ch in channels
+    ]
+
+
+@router.post(
+    "/api/v1/bot/messages",
+    response_model=MessageOut,
+    status_code=status.HTTP_201_CREATED,
+    tags=["bot"],
+)
+async def bot_post_message(
+    payload: ApiKeyMessageIn,
+    key_doc: WorkspaceApiKey = Depends(get_api_key_auth),
+) -> MessageOut:
+    if "messages:write" not in key_doc.scopes:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="API key lacks 'messages:write' scope",
+        )
+    channel = await channel_repo.get_by_id(key_doc.workspace_id, payload.channel_id)
+    if channel is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Channel not found in workspace"
+        )
+    msg_out, _ = await send_channel_message(
+        workspace_id=key_doc.workspace_id,
+        channel_id=payload.channel_id,
+        author_id=f"bot:{key_doc.id}",
+        text=payload.text,
+        room_manager=room_manager,
+        client_msg_id=payload.client_msg_id,
+        thread_root_id=payload.thread_root_id,
+        bot_name=payload.bot_name or key_doc.name,
+        message_kind="webhook",
+    )
+    return msg_out

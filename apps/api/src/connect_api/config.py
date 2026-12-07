@@ -43,6 +43,9 @@ class Settings(BaseSettings):
     meilisearch_url: str = "http://localhost:7700"
     meilisearch_master_key: str = "connect_dev_meili_key"
 
+    # Bot / Slash commands
+    giphy_api_key: str | None = None
+
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
 
     # Auth & JWT
