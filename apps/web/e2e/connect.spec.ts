@@ -1,0 +1,64 @@
+import { expect, test } from "@playwright/test";
+import AxeBuilder from "@axe-core/playwright";
+
+test.describe("Connect E2E & Accessibility", () => {
+  test("login, axe-core audit, optimistic send, thread reply, and workspace switching", async ({
+    page,
+  }) => {
+    await page.goto("/");
+
+    // 1. Auth screen accessibility audit (exclude minor color contrast variations only if system dark/light differs, otherwise enforce critical WCAG rules)
+    await expect(page.getByRole("heading", { name: /Sign in to Connect/i })).toBeVisible();
+    const authAxe = await new AxeBuilder({ page })
+      .withTags(["wcag2a", "wcag2aa"])
+      .analyze();
+    expect(authAxe.violations).toEqual([]);
+
+    // 2. Demo Login as Alice in acme
+    await page.getByRole("button", { name: /Demo Login \(Alice · acme\)/i }).click();
+    await expect(page.getByText("Acme Corp")).toBeVisible();
+    await expect(
+      page.getByText("Welcome to the Acme Corp workspace on Connect!")
+    ).toBeVisible();
+
+    // 3. Main shell axe-core accessibility audit
+    const appAxe = await new AxeBuilder({ page })
+      .withTags(["wcag2a", "wcag2aa"])
+      .analyze();
+    expect(appAxe.violations).toEqual([]);
+
+    // 4. Optimistic message send
+    const uniqueMsg = `Playwright E2E message ${Date.now()}`;
+    const composer = page.locator("textarea.composer-textarea");
+    await composer.fill(uniqueMsg);
+    await page.getByRole("button", { name: /^Send$/ }).click();
+
+    const sentArticle = page.locator("article.message-row", { hasText: uniqueMsg });
+    await expect(sentArticle).toBeVisible();
+    await expect(sentArticle.locator(".status-failed")).toHaveCount(0);
+
+    // 5. Thread reply
+    await sentArticle.hover();
+    await sentArticle.getByRole("button", { name: "Reply in thread" }).click();
+
+    const threadPane = page.getByRole("complementary", { name: "Thread replies" });
+    await expect(threadPane).toBeVisible();
+
+    const uniqueReply = `Thread reply ${Date.now()}`;
+    await threadPane.getByLabel("Reply in thread").fill(uniqueReply);
+    await threadPane.getByRole("button", { name: /^Reply$/ }).click();
+
+    await expect(threadPane.getByText(uniqueReply)).toBeVisible();
+    await expect(threadPane.getByText("1 reply")).toBeVisible();
+
+    // 6. Multi-workspace switching (acme -> globex)
+    await page.getByRole("button", { name: "Switch to Globex Corporation" }).click();
+    await expect(page.getByRole("heading", { name: /Sign in to Connect/i })).toBeVisible();
+
+    await page.getByRole("button", { name: /Bob \(Owner · globex\)/i }).click();
+    await expect(page.getByText("Globex Corporation")).toBeVisible();
+    await expect(page.getByText("Welcome to Globex Corporation!")).toBeVisible();
+    // Ensure acme's private channel does not leak into globex sidebar
+    await expect(page.getByRole("button", { name: /leadership/i })).toHaveCount(0);
+  });
+});

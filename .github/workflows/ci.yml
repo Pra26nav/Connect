@@ -1,0 +1,174 @@
+name: Connect CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+  python-isolation-gate:
+    name: Python Lint & Tenant Isolation Suite
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v4
+        with:
+          enable-cache: true
+
+      - name: Install Python workspace packages
+        run: uv sync --all-packages --frozen
+
+      - name: Run Ruff lint
+        run: uv run ruff check packages apps
+
+      - name: Enforce cross-tenant isolation across REST, WS, Search & RAG
+        run: >
+          uv run pytest -v
+          packages/tenant-core/tests
+          apps/api/tests/test_tenant_isolation.py
+          apps/api/tests/test_ws_gateway.py
+          apps/api/tests/test_search.py
+          apps/api/tests/test_ai_rag.py
+
+      - name: Run full Python test suite
+        run: uv run pytest -v
+
+  web-build-and-lighthouse:
+    name: Frontend Typecheck, PWA Build & Lighthouse CI
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "pnpm"
+
+      - name: Install JS dependencies
+        run: pnpm install --no-frozen-lockfile
+
+      - name: Typecheck JS workspace packages
+        run: pnpm -r typecheck
+
+      - name: Build production PWA bundle
+        run: pnpm --filter @connect/web build
+
+      - name: Run Lighthouse CI against built preview server
+        run: |
+          pnpm --filter @connect/web preview --host 127.0.0.1 --port 4173 &
+          PREVIEW_PID=$!
+          for i in $(seq 1 30); do
+            if curl -sf http://127.0.0.1:4173/ >/dev/null; then
+              break
+            fi
+            sleep 1
+          done
+          npx --yes @lhci/cli@0.14.x autorun --config=lighthouserc.json
+          kill $PREVIEW_PID || true
+
+  e2e-playwright-axe:
+    name: Playwright E2E & axe-core Accessibility
+    runs-on: ubuntu-latest
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Start MongoDB 7 single-node replica set
+        run: |
+          docker run -d --name mongo-rs0 -p 27017:27017 mongo:7 --replSet rs0 --bind_all
+          for i in $(seq 1 30); do
+            if docker exec mongo-rs0 mongosh --quiet --eval "db.adminCommand('ping').ok" >/dev/null 2>&1; then
+              break
+            fi
+            sleep 1
+          done
+          docker exec mongo-rs0 mongosh --quiet --eval "rs.initiate({_id: 'rs0', members: [{_id: 0, host: '127.0.0.1:27017'}]})"
+          sleep 2
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v4
+        with:
+          enable-cache: true
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "pnpm"
+
+      - name: Install Python and JS dependencies
+        run: |
+          uv sync --all-packages --frozen
+          pnpm install --no-frozen-lockfile
+          pnpm --filter @connect/web exec playwright install chromium --with-deps
+
+      - name: Seed test workspaces and users
+        env:
+          MONGODB_URI: mongodb://127.0.0.1:27017/connect?replicaSet=rs0&directConnection=true
+          REDIS_URL: redis://127.0.0.1:6379/0
+        run: uv run --package connect-api python apps/api/scripts/seed.py
+
+      - name: Build web frontend
+        env:
+          VITE_API_URL: http://127.0.0.1:8000
+          VITE_WS_URL: ws://127.0.0.1:8000
+        run: pnpm --filter @connect/web build
+
+      - name: Start API, run Playwright E2E + axe-core audits
+        env:
+          MONGODB_URI: mongodb://127.0.0.1:27017/connect?replicaSet=rs0&directConnection=true
+          REDIS_URL: redis://127.0.0.1:6379/0
+          CORS_ORIGINS: http://127.0.0.1:5173,http://localhost:5173
+          E2E_BASE_URL: http://127.0.0.1:5173
+        run: |
+          uv run --package connect-api uvicorn connect_api.main:app --host 127.0.0.1 --port 8000 &
+          API_PID=$!
+          pnpm --filter @connect/web preview --host 127.0.0.1 --port 5173 &
+          WEB_PID=$!
+          trap "kill $API_PID $WEB_PID || true" EXIT
+
+          for i in $(seq 1 30); do
+            if curl -sf http://127.0.0.1:8000/health >/dev/null && curl -sf http://127.0.0.1:5173/ >/dev/null; then
+              break
+            fi
+            sleep 1
+          done
+
+          pnpm --filter @connect/web test:e2e
+
+      - name: Upload Playwright report on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: apps/web/playwright-report
+          retention-days: 7
