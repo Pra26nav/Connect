@@ -40,16 +40,19 @@ export function App() {
     }
   }, [activeWorkspaceId, workspacesQuery.data, setActiveWorkspaceId]);
 
+  const activeWorkspace = workspacesQuery.data?.find((w) => w.id === activeWorkspaceId);
+  const activeWorkspaceSlug = activeWorkspace?.slug;
+
   const channelsQuery = useQuery({
-    queryKey: ["channels", activeWorkspaceId],
-    queryFn: () => apiClient.listChannels(activeWorkspaceId!),
-    enabled: Boolean(activeWorkspaceId),
+    queryKey: ["channels", activeWorkspaceSlug],
+    queryFn: () => apiClient.listChannels(activeWorkspaceSlug!),
+    enabled: Boolean(activeWorkspaceSlug),
   });
 
   const membersQuery = useQuery({
-    queryKey: ["members", activeWorkspaceId],
-    queryFn: () => apiClient.listMembers(activeWorkspaceId!),
-    enabled: Boolean(activeWorkspaceId),
+    queryKey: ["members", activeWorkspaceSlug],
+    queryFn: () => apiClient.listMembers(activeWorkspaceSlug!),
+    enabled: Boolean(activeWorkspaceSlug),
   });
 
   useEffect(() => {
@@ -65,29 +68,28 @@ export function App() {
   }, [activeUserId, membersQuery.data, setActiveUserId]);
 
   const messagesQuery = useQuery({
-    queryKey: ["messages", activeWorkspaceId, activeChannelId],
-    queryFn: () => apiClient.listMessages(activeWorkspaceId!, activeChannelId!),
-    enabled: Boolean(activeWorkspaceId && activeChannelId),
+    queryKey: ["messages", activeWorkspaceSlug, activeChannelId],
+    queryFn: () => apiClient.listMessages(activeWorkspaceSlug!, activeChannelId!),
+    enabled: Boolean(activeWorkspaceSlug && activeChannelId),
   });
 
   useWorkspaceSocket(activeWorkspaceId, (frame: ServerWSFrame) => {
     if (frame.type === "message.created") {
       queryClient.invalidateQueries({
-        queryKey: ["messages", frame.workspace_id, frame.message.channel_id],
+        queryKey: ["messages", activeWorkspaceSlug, frame.message.channel_id],
       });
     }
   });
 
   const sendMessageMutation = useMutation({
-    mutationFn: (body: string) =>
-      apiClient.sendMessage(activeWorkspaceId!, activeChannelId!, {
-        author_id: activeUserId ?? "system",
-        body,
+    mutationFn: (text: string) =>
+      apiClient.sendMessage(activeWorkspaceSlug!, activeChannelId!, {
+        text,
       }),
     onSuccess: () => {
       setDraft("");
       queryClient.invalidateQueries({
-        queryKey: ["messages", activeWorkspaceId, activeChannelId],
+        queryKey: ["messages", activeWorkspaceSlug, activeChannelId],
       });
     },
   });
@@ -100,13 +102,12 @@ export function App() {
     return map;
   }, [membersQuery.data]);
 
-  const activeWorkspace = workspacesQuery.data?.find((w) => w.id === activeWorkspaceId);
   const activeChannel = channelsQuery.data?.find((c) => c.id === activeChannelId);
 
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
     const trimmed = draft.trim();
-    if (!trimmed || !activeWorkspaceId || !activeChannelId) return;
+    if (!trimmed || !activeWorkspaceSlug || !activeChannelId) return;
     sendMessageMutation.mutate(trimmed);
   };
 

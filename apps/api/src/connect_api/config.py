@@ -29,9 +29,23 @@ class Settings(BaseSettings):
 
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
 
+    # Auth & JWT
+    jwt_secret_key: str = "dev-insecure-jwt-secret-change-in-production"
+    jwt_algorithm: str = "HS256"
+    jwt_access_ttl_seconds: int = 900
+    refresh_token_ttl_seconds: int = 604800
+
+    # Multi-tenant resolution
+    tenant_base_domains: str = "yourapp.com"
+    tenant_slug_cache_ttl_seconds: int = 60
+
     @property
     def cors_origin_list(self) -> list[str]:
         return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
+
+    @property
+    def tenant_base_domain_tuple(self) -> tuple[str, ...]:
+        return tuple(d.strip().lower() for d in self.tenant_base_domains.split(",") if d.strip())
 
 
 @lru_cache

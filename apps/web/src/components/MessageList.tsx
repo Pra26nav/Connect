@@ -69,7 +69,7 @@ export function MessageList({ messages, membersByUserId }: MessageListProps) {
                     })}
                   </span>
                 </div>
-                <div className="message-body">{message.body}</div>
+                <div className="message-body">{message.text}</div>
               </div>
             </div>
           );

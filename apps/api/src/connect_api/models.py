@@ -3,12 +3,12 @@ from typing import Annotated, Literal
 
 from beanie import Document, Indexed
 from pydantic import BaseModel, Field
-from pymongo import ASCENDING, IndexModel
+from pymongo import ASCENDING, DESCENDING, IndexModel
 from tenant_core import TenantDocument
 
 WorkspaceRole = Literal["owner", "admin", "member", "guest"]
 WorkspacePlan = Literal["free", "pro", "enterprise"]
-ChannelType = Literal["public", "private", "dm"]
+ChannelType = Literal["public", "private", "dm", "group_dm"]
 
 
 def utc_now() -> datetime:
@@ -30,6 +30,7 @@ class User(Document):
     email: Annotated[str, Indexed(unique=True)]
     username: Annotated[str, Indexed(unique=True)]
     display_name: str
+    password_hash: str = ""
     avatar_url: str | None = None
     is_active: bool = True
     created_at: datetime = Field(default_factory=utc_now)
@@ -38,21 +39,33 @@ class User(Document):
         name = "users"
 
 
-class WorkspaceMember(TenantDocument):
-    user_id: Annotated[str, Indexed()]
+class Membership(TenantDocument):
+    user_id: str
     role: WorkspaceRole = "member"
     title: str | None = None
     joined_at: datetime = Field(default_factory=utc_now)
 
     class Settings:
-        name = "workspace_members"
+        name = "memberships"
         indexes = [
             IndexModel(
                 [("workspace_id", ASCENDING), ("user_id", ASCENDING)],
                 unique=True,
                 name="uniq_workspace_user",
-            )
+            ),
+            IndexModel(
+                [("workspace_id", ASCENDING), ("role", ASCENDING)],
+                name="idx_workspace_role",
+            ),
         ]
+
+
+class LastMessageSummary(BaseModel):
+    message_id: str
+    seq: int
+    author_id: str
+    text: str
+    created_at: datetime
 
 
 class Channel(TenantDocument):
@@ -60,11 +73,14 @@ class Channel(TenantDocument):
     slug: str
     topic: str | None = None
     description: str | None = None
-    is_private: bool = False
     channel_type: ChannelType = "public"
-    member_ids: list[str] = Field(default_factory=list)
+    is_private: bool = False
+    last_seq: int = 0
+    last_message: LastMessageSummary | None = None
+    dm_participant_ids: list[str] = Field(default_factory=list)
     created_by: str
     created_at: datetime = Field(default_factory=utc_now)
+    archived_at: datetime | None = None
 
     class Settings:
         name = "channels"
@@ -73,7 +89,37 @@ class Channel(TenantDocument):
                 [("workspace_id", ASCENDING), ("slug", ASCENDING)],
                 unique=True,
                 name="uniq_workspace_channel_slug",
-            )
+            ),
+            IndexModel(
+                [
+                    ("workspace_id", ASCENDING),
+                    ("channel_type", ASCENDING),
+                    ("created_at", DESCENDING),
+                ],
+                name="idx_workspace_channel_type_created",
+            ),
+        ]
+
+
+class ChannelMember(TenantDocument):
+    channel_id: str
+    user_id: str
+    last_read_seq: int = 0
+    muted: bool = False
+    joined_at: datetime = Field(default_factory=utc_now)
+
+    class Settings:
+        name = "channel_members"
+        indexes = [
+            IndexModel(
+                [("workspace_id", ASCENDING), ("channel_id", ASCENDING), ("user_id", ASCENDING)],
+                unique=True,
+                name="uniq_workspace_channel_user",
+            ),
+            IndexModel(
+                [("workspace_id", ASCENDING), ("user_id", ASCENDING), ("channel_id", ASCENDING)],
+                name="idx_workspace_user_channel",
+            ),
         ]
 
 
@@ -86,12 +132,15 @@ class MessageAttachment(BaseModel):
 
 
 class Message(TenantDocument):
-    channel_id: Annotated[str, Indexed()]
-    author_id: Annotated[str, Indexed()]
-    body: str
+    channel_id: str
+    seq: int
+    author_id: str
+    text: str
     thread_root_id: str | None = None
-    attachments: list[MessageAttachment] = Field(default_factory=list)
+    reply_count: int = 0
     reactions: dict[str, list[str]] = Field(default_factory=dict)
+    attachments: list[MessageAttachment] = Field(default_factory=list)
+    schema_version: int = 1
     edited_at: datetime | None = None
     created_at: datetime = Field(default_factory=utc_now)
 
@@ -99,16 +148,52 @@ class Message(TenantDocument):
         name = "messages"
         indexes = [
             IndexModel(
-                [("workspace_id", ASCENDING), ("channel_id", ASCENDING), ("created_at", ASCENDING)],
-                name="idx_workspace_channel_created",
-            )
+                [("workspace_id", ASCENDING), ("channel_id", ASCENDING), ("_id", DESCENDING)],
+                name="idx_workspace_channel_cursor",
+            ),
+            IndexModel(
+                [("workspace_id", ASCENDING), ("channel_id", ASCENDING), ("seq", ASCENDING)],
+                unique=True,
+                name="uniq_workspace_channel_seq",
+            ),
+            IndexModel(
+                [("workspace_id", ASCENDING), ("thread_root_id", ASCENDING), ("_id", ASCENDING)],
+                name="idx_workspace_thread_root",
+            ),
+            IndexModel(
+                [("workspace_id", ASCENDING), ("author_id", ASCENDING), ("created_at", DESCENDING)],
+                name="idx_workspace_author_created",
+            ),
+        ]
+
+
+class WorkspaceInvite(TenantDocument):
+    code: str
+    role: WorkspaceRole = "member"
+    created_by: str
+    expires_at: datetime
+    max_uses: int | None = None
+    uses: int = 0
+    revoked: bool = False
+    created_at: datetime = Field(default_factory=utc_now)
+
+    class Settings:
+        name = "workspace_invites"
+        indexes = [
+            IndexModel(
+                [("workspace_id", ASCENDING), ("code", ASCENDING)],
+                unique=True,
+                name="uniq_workspace_invite_code",
+            ),
         ]
 
 
 ALL_DOCUMENTS: list[type[Document]] = [
     Workspace,
     User,
-    WorkspaceMember,
+    Membership,
     Channel,
+    ChannelMember,
     Message,
+    WorkspaceInvite,
 ]

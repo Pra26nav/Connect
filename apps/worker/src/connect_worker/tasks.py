@@ -25,8 +25,9 @@ async def index_message_in_search(
         "id": str(message.id),
         "workspace_id": message.workspace_id,
         "channel_id": message.channel_id,
+        "seq": message.seq,
         "author_id": message.author_id,
-        "body": message.body,
+        "text": message.text,
         "created_at": message.created_at.isoformat(),
     }
 

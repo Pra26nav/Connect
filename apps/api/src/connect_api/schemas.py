@@ -1,11 +1,15 @@
 from datetime import datetime
-from typing import Generic, Literal, TypeVar
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from connect_api.models import ChannelType, MessageAttachment, WorkspacePlan, WorkspaceRole
-
-T = TypeVar("T")
+from connect_api.models import (
+    ChannelType,
+    LastMessageSummary,
+    MessageAttachment,
+    WorkspacePlan,
+    WorkspaceRole,
+)
 
 
 class WorkspaceOut(BaseModel):
@@ -27,7 +31,7 @@ class UserOut(BaseModel):
     created_at: datetime
 
 
-class WorkspaceMemberOut(BaseModel):
+class MembershipOut(BaseModel):
     id: str
     workspace_id: str
     user_id: str
@@ -37,6 +41,52 @@ class WorkspaceMemberOut(BaseModel):
     user: UserOut | None = None
 
 
+class RegisterRequest(BaseModel):
+    email: str = Field(min_length=3, max_length=255)
+    username: str = Field(min_length=2, max_length=64)
+    display_name: str = Field(min_length=1, max_length=120)
+    password: str = Field(min_length=8, max_length=128)
+    invite_code: str | None = None
+
+
+class LoginRequest(BaseModel):
+    email: str
+    password: str
+
+
+class AuthTokenOut(BaseModel):
+    access_token: str
+    token_type: Literal["bearer"] = "bearer"
+    expires_in: int
+    user: UserOut
+    membership: MembershipOut
+
+
+class MeOut(BaseModel):
+    user: UserOut
+    membership: MembershipOut
+    permissions: list[str]
+
+
+class CreateInviteIn(BaseModel):
+    role: WorkspaceRole = "member"
+    expires_in_hours: int = Field(default=72, ge=1, le=720)
+    max_uses: int | None = Field(default=None, ge=1, le=1000)
+
+
+class InviteOut(BaseModel):
+    id: str
+    workspace_id: str
+    code: str
+    invite_path: str
+    role: WorkspaceRole
+    expires_at: datetime
+    max_uses: int | None = None
+    uses: int
+    revoked: bool
+    created_at: datetime
+
+
 class ChannelOut(BaseModel):
     id: str
     workspace_id: str
@@ -44,9 +94,14 @@ class ChannelOut(BaseModel):
     slug: str
     topic: str | None = None
     description: str | None = None
-    is_private: bool
     channel_type: ChannelType
-    member_ids: list[str]
+    is_private: bool
+    last_seq: int
+    last_message: LastMessageSummary | None = None
+    dm_participant_ids: list[str] = Field(default_factory=list)
+    unread_count: int = 0
+    is_member: bool = False
+    muted: bool = False
     created_by: str
     created_at: datetime
 
@@ -55,36 +110,54 @@ class CreateChannelIn(BaseModel):
     name: str = Field(min_length=1, max_length=80)
     topic: str | None = None
     description: str | None = None
-    is_private: bool = False
-    member_ids: list[str] = Field(default_factory=list)
-    created_by: str = "system"
+    channel_type: ChannelType = "public"
+    dm_participant_ids: list[str] = Field(default_factory=list)
+
+
+class ChannelMemberOut(BaseModel):
+    id: str
+    workspace_id: str
+    channel_id: str
+    user_id: str
+    last_read_seq: int
+    muted: bool
+    joined_at: datetime
+
+
+class MarkReadIn(BaseModel):
+    last_read_seq: int | None = Field(default=None, ge=0)
 
 
 class MessageOut(BaseModel):
     id: str
     workspace_id: str
     channel_id: str
+    seq: int
     author_id: str
-    body: str
+    text: str
     thread_root_id: str | None = None
-    attachments: list[MessageAttachment] = Field(default_factory=list)
+    reply_count: int = 0
     reactions: dict[str, list[str]] = Field(default_factory=dict)
+    attachments: list[MessageAttachment] = Field(default_factory=list)
+    schema_version: int = 1
     edited_at: datetime | None = None
     created_at: datetime
 
 
 class CreateMessageIn(BaseModel):
-    author_id: str
-    body: str = Field(min_length=1)
+    text: str = Field(min_length=1)
     thread_root_id: str | None = None
     attachments: list[MessageAttachment] = Field(default_factory=list)
 
 
-class PaginatedOut(BaseModel, Generic[T]):
-    items: list[T]
-    total: int
-    limit: int
-    cursor: str | None = None
+class UpdateMessageIn(BaseModel):
+    text: str = Field(min_length=1)
+
+
+class CursorPageOut(BaseModel):
+    items: list[MessageOut]
+    has_more: bool
+    next_cursor: str | None = None
 
 
 class HealthOut(BaseModel):

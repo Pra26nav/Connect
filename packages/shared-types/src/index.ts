@@ -2,7 +2,7 @@ export type WorkspaceRole = "owner" | "admin" | "member" | "guest";
 
 export type PresenceStatus = "online" | "away" | "dnd" | "offline";
 
-export type ChannelType = "public" | "private" | "dm";
+export type ChannelType = "public" | "private" | "dm" | "group_dm";
 
 export interface WorkspaceDTO {
   id: string;
@@ -33,6 +33,14 @@ export interface WorkspaceMemberDTO {
   user?: UserDTO | null;
 }
 
+export interface LastMessageSummaryDTO {
+  message_id: string;
+  seq: number;
+  author_id: string;
+  text: string;
+  created_at: string;
+}
+
 export interface ChannelDTO {
   id: string;
   workspace_id: string;
@@ -40,9 +48,14 @@ export interface ChannelDTO {
   slug: string;
   topic?: string | null;
   description?: string | null;
-  is_private: boolean;
   channel_type: ChannelType;
-  member_ids: string[];
+  is_private: boolean;
+  last_seq: number;
+  last_message?: LastMessageSummaryDTO | null;
+  dm_participant_ids: string[];
+  unread_count: number;
+  is_member: boolean;
+  muted: boolean;
   created_by: string;
   created_at: string;
 }
@@ -59,16 +72,25 @@ export interface MessageDTO {
   id: string;
   workspace_id: string;
   channel_id: string;
+  seq: number;
   author_id: string;
-  body: string;
+  text: string;
   thread_root_id?: string | null;
+  reply_count: number;
   attachments: MessageAttachmentDTO[];
   reactions: Record<string, string[]>;
+  schema_version: number;
   edited_at?: string | null;
   created_at: string;
 }
 
 /* --- REST Request / Response Payloads --- */
+
+export interface CursorPageResponse<T> {
+  items: T[];
+  has_more: boolean;
+  next_cursor?: string | null;
+}
 
 export interface PaginatedResponse<T> {
   items: T[];
@@ -81,19 +103,18 @@ export interface CreateChannelRequest {
   name: string;
   topic?: string;
   description?: string;
-  is_private?: boolean;
-  member_ids?: string[];
+  channel_type?: ChannelType;
+  dm_participant_ids?: string[];
 }
 
 export interface CreateMessageRequest {
-  author_id: string;
-  body: string;
+  text: string;
   thread_root_id?: string | null;
   attachments?: MessageAttachmentDTO[];
 }
 
 export interface UpdateMessageRequest {
-  body: string;
+  text: string;
 }
 
 export interface HealthCheckResponse {
