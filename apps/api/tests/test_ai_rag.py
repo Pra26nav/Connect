@@ -88,7 +88,9 @@ def _parse_sse(raw_body: str) -> list[tuple[str, dict[str, Any]]]:
 
 
 @pytest_asyncio.fixture
-async def ai_app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[httpx.AsyncClient]:
+async def ai_app(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> AsyncIterator[httpx.AsyncClient]:
     monkeypatch.setenv("FAISS_INDEX_DIR", str(tmp_path / "faiss"))
     get_settings.cache_clear()
     faiss_store.clear()
