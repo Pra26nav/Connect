@@ -1,5 +1,5 @@
 import type { QueryClient } from "@tanstack/react-query";
-import type { ChannelDTO, MessageDTO } from "@connect/shared-types";
+import type { ChannelDTO, LinkUnfurlDTO, MessageDTO } from "@connect/shared-types";
 
 export type OptimisticStatus = "sending" | "sent" | "failed";
 
@@ -289,5 +289,17 @@ export function applyReactionUpdatedToCache(
 ): void {
   mapAcrossChannelAndThread(queryClient, workspaceSlug, channelId, (m) =>
     m.id === messageId ? { ...m, reactions } : m
+  );
+}
+
+export function applyUnfurlsUpdatedToCache(
+  queryClient: QueryClient,
+  workspaceSlug: string,
+  channelId: string,
+  messageId: string,
+  unfurls: LinkUnfurlDTO[]
+): void {
+  mapAcrossChannelAndThread(queryClient, workspaceSlug, channelId, (m) =>
+    m.id === messageId ? { ...m, unfurls } : m
   );
 }

@@ -28,11 +28,20 @@ async def isolated_app() -> AsyncIterator[httpx.AsyncClient]:
     db = mongo_client["connect_test"]
     orig_list_names = db.list_collection_names
     orig_get_collection = db.get_collection
+    orig_create_collection = db.create_collection
 
     async def _compat_list_collection_names(*args: object, **kwargs: object) -> list[str]:
         kwargs.pop("authorizedCollections", None)
         kwargs.pop("nameOnly", None)
         return await orig_list_names(*args, **kwargs)
+
+    async def _compat_create_collection(
+        name: str, *args: object, **kwargs: object
+    ) -> object:
+        kwargs.pop("timeseries", None)
+        kwargs.pop("expireAfterSeconds", None)
+        await orig_create_collection(name, *args, **kwargs)
+        return _compat_get_collection(name)
 
     def _compat_get_collection(name: str, *args: object, **kwargs: object) -> object:
         col = orig_get_collection(name, *args, **kwargs)
@@ -55,6 +64,7 @@ async def isolated_app() -> AsyncIterator[httpx.AsyncClient]:
         return col
 
     db.list_collection_names = _compat_list_collection_names  # type: ignore[method-assign]
+    db.create_collection = _compat_create_collection  # type: ignore[method-assign]
     db.get_collection = _compat_get_collection  # type: ignore[method-assign]
 
     await init_beanie(

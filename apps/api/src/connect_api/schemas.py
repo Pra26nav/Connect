@@ -1,11 +1,12 @@
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
 from connect_api.models import (
     ChannelType,
     LastMessageSummary,
+    LinkUnfurl,
     MessageAttachment,
     WorkspacePlan,
     WorkspaceRole,
@@ -140,6 +141,7 @@ class MessageOut(BaseModel):
     reply_count: int = 0
     reactions: dict[str, int] = Field(default_factory=dict)
     attachments: list[MessageAttachment] = Field(default_factory=list)
+    unfurls: list[LinkUnfurl] = Field(default_factory=list)
     schema_version: int = 1
     edited_at: datetime | None = None
     deleted_at: datetime | None = None
@@ -177,6 +179,53 @@ class ReactionToggleOut(BaseModel):
 
 class PresenceOut(BaseModel):
     statuses: dict[str, Literal["online", "away", "offline"]]
+
+
+class PresignUploadIn(BaseModel):
+    filename: str = Field(min_length=1, max_length=255)
+    content_type: str = Field(min_length=3, max_length=128)
+    size_bytes: int = Field(gt=0)
+    channel_id: str | None = None
+
+
+class PresignUploadOut(BaseModel):
+    key: str
+    filename: str
+    content_type: str
+    size_bytes: int
+    upload_url: str
+    get_url: str
+    expires_in: int
+
+
+class MuteChannelIn(BaseModel):
+    muted: bool
+
+
+class NotificationOut(BaseModel):
+    id: str
+    workspace_id: str
+    user_id: str
+    channel_id: str
+    message_id: str
+    author_id: str
+    kind: Literal["mention", "thread_reply", "channel_message"]
+    text_preview: str
+    read_at: datetime | None = None
+    digest_sent_at: datetime | None = None
+    created_at: datetime
+
+
+class AuditEventOut(BaseModel):
+    id: str
+    workspace_id: str
+    occurred_at: datetime
+    actor_id: str
+    action: str
+    target_type: str
+    target_id: str | None = None
+    ip_address: str | None = None
+    details: dict[str, Any] = Field(default_factory=dict)
 
 
 class HealthOut(BaseModel):

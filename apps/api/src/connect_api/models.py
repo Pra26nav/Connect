@@ -1,7 +1,7 @@
 from datetime import UTC, datetime
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
-from beanie import Document, Indexed
+from beanie import Document, Granularity, Indexed, TimeSeriesConfig
 from pydantic import BaseModel, Field
 from pymongo import ASCENDING, DESCENDING, IndexModel
 from tenant_core import TenantDocument
@@ -131,6 +131,14 @@ class MessageAttachment(BaseModel):
     url: str | None = None
 
 
+class LinkUnfurl(BaseModel):
+    url: str
+    title: str | None = None
+    description: str | None = None
+    image: str | None = None
+    site_name: str | None = None
+
+
 class Message(TenantDocument):
     channel_id: str
     seq: int
@@ -141,6 +149,7 @@ class Message(TenantDocument):
     reply_count: int = 0
     reactions: dict[str, int] = Field(default_factory=dict)
     attachments: list[MessageAttachment] = Field(default_factory=list)
+    unfurls: list[LinkUnfurl] = Field(default_factory=list)
     schema_version: int = 1
     edited_at: datetime | None = None
     deleted_at: datetime | None = None
@@ -228,6 +237,63 @@ class WorkspaceInvite(TenantDocument):
         ]
 
 
+class Notification(TenantDocument):
+    user_id: str
+    channel_id: str
+    message_id: str
+    author_id: str
+    kind: Literal["mention", "thread_reply", "channel_message"] = "mention"
+    text_preview: str
+    read_at: datetime | None = None
+    digest_sent_at: datetime | None = None
+    created_at: datetime = Field(default_factory=utc_now)
+
+    class Settings:
+        name = "notifications"
+        indexes = [
+            IndexModel(
+                [("created_at", ASCENDING)],
+                expireAfterSeconds=30 * 24 * 60 * 60,
+                name="ttl_notifications_30d",
+            ),
+            IndexModel(
+                [
+                    ("workspace_id", ASCENDING),
+                    ("user_id", ASCENDING),
+                    ("read_at", ASCENDING),
+                    ("created_at", DESCENDING),
+                ],
+                name="idx_workspace_user_unread_notifications",
+            ),
+        ]
+
+
+class AuditMeta(BaseModel):
+    workspace_id: str
+    actor_id: str
+    action: str
+
+
+class AuditEvent(TenantDocument):
+    occurred_at: datetime = Field(default_factory=utc_now)
+    meta: AuditMeta
+    actor_id: str
+    action: str
+    target_type: str
+    target_id: str | None = None
+    ip_address: str | None = None
+    details: dict[str, Any] = Field(default_factory=dict)
+
+    class Settings:
+        name = "audit_events"
+        timeseries = TimeSeriesConfig(
+            time_field="occurred_at",
+            meta_field="meta",
+            granularity=Granularity.seconds,
+            expire_after_seconds=365 * 24 * 60 * 60,
+        )
+
+
 ALL_DOCUMENTS: list[type[Document]] = [
     Workspace,
     User,
@@ -236,5 +302,7 @@ ALL_DOCUMENTS: list[type[Document]] = [
     ChannelMember,
     Message,
     Reaction,
+    Notification,
+    AuditEvent,
     WorkspaceInvite,
 ]

@@ -24,11 +24,18 @@ class _CompatMockClient(AsyncMongoMockClient):
         database = super().__getitem__(name)
         orig_list = database.list_collection_names
         orig_get_collection = database.get_collection
+        orig_create = database.create_collection
 
         async def _compat_list(*args: object, **kwargs: object) -> list[str]:
             kwargs.pop("authorizedCollections", None)
             kwargs.pop("nameOnly", None)
             return await orig_list(*args, **kwargs)
+
+        async def _compat_create(name: str, *args: object, **kwargs: object) -> object:
+            kwargs.pop("timeseries", None)
+            kwargs.pop("expireAfterSeconds", None)
+            await orig_create(name, *args, **kwargs)
+            return _compat_get_collection(name)
 
         def _compat_get_collection(name: str, *args: object, **kwargs: object) -> object:
             col = orig_get_collection(name, *args, **kwargs)
@@ -50,6 +57,7 @@ class _CompatMockClient(AsyncMongoMockClient):
             return col
 
         database.list_collection_names = _compat_list  # type: ignore[method-assign]
+        database.create_collection = _compat_create  # type: ignore[method-assign]
         database.get_collection = _compat_get_collection  # type: ignore[method-assign]
         return database
 

@@ -5,6 +5,7 @@ import {
   applyConfirmedMessageToCache,
   applyReactionUpdatedToCache,
   applySoftDeletedMessageToCache,
+  applyUnfurlsUpdatedToCache,
   applyUpdatedMessageToCache,
 } from "./cache";
 import { useAppStore, type WSStatus } from "../stores/appStore";
@@ -277,6 +278,14 @@ export function useRealtimeSync(
             frame.channel_id,
             frame.message_id,
             frame.reactions
+          );
+        } else if (frame.type === "message.unfurls_updated") {
+          applyUnfurlsUpdatedToCache(
+            queryClient,
+            ctx.workspaceSlug,
+            frame.channel_id,
+            frame.message_id,
+            frame.unfurls
           );
         } else if (frame.type === "presence.update") {
           setPresence(frame.user_id, frame.status);

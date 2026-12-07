@@ -1,11 +1,17 @@
-from typing import Any
+from typing import Any, ClassVar
 
 import httpx
+from arq import cron
 from arq.connections import RedisSettings
 from connect_api.config import get_settings
 from connect_api.db import close_db, init_db
 
-from connect_worker.tasks import index_message_in_search, process_file_attachment
+from connect_worker.tasks import (
+    index_message_in_search,
+    process_file_attachment,
+    send_missed_mention_digests,
+    unfurl_message_links,
+)
 
 
 async def startup(ctx: dict[str, Any]) -> None:
@@ -25,4 +31,11 @@ class WorkerSettings:
     redis_settings = RedisSettings.from_dsn(get_settings().redis_url)
     on_startup = startup
     on_shutdown = shutdown
-    functions = [index_message_in_search, process_file_attachment]
+    functions: ClassVar[list[Any]] = [
+        index_message_in_search,
+        process_file_attachment,
+        unfurl_message_links,
+    ]
+    cron_jobs: ClassVar[list[Any]] = [
+        cron(send_missed_mention_digests, minute={0, 15, 30, 45}),
+    ]

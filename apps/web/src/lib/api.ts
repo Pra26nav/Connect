@@ -10,7 +10,10 @@ import type {
   LoginRequest,
   MeResponse,
   MessageDTO,
+  NotificationDTO,
   PresenceResponse,
+  PresignUploadRequest,
+  PresignUploadResponse,
   ReactionToggleResponse,
   RegisterRequest,
   WorkspaceDTO,
@@ -204,6 +207,68 @@ export const apiClient = {
 
   getPresence: (workspaceSlug: string, accessToken: string) =>
     request<PresenceResponse>("/api/v1/presence", { workspaceSlug, accessToken }),
+
+  presignUpload: (
+    workspaceSlug: string,
+    accessToken: string,
+    payload: PresignUploadRequest
+  ) =>
+    request<PresignUploadResponse>("/api/v1/uploads/presign", {
+      workspaceSlug,
+      accessToken,
+      init: { method: "POST", body: JSON.stringify(payload) },
+    }),
+
+  uploadFileToPresignedUrl: (
+    uploadUrl: string,
+    file: File,
+    onProgress: (percent: number) => void
+  ): Promise<void> =>
+    new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open("PUT", uploadUrl, true);
+      xhr.setRequestHeader("Content-Type", file.type || "application/octet-stream");
+      xhr.upload.onprogress = (event) => {
+        if (event.lengthComputable && event.total > 0) {
+          onProgress(Math.round((event.loaded / event.total) * 100));
+        }
+      };
+      xhr.onload = () => {
+        if (xhr.status >= 200 && xhr.status < 300) {
+          onProgress(100);
+          resolve();
+        } else {
+          reject(new Error(`Upload failed (${xhr.status})`));
+        }
+      };
+      xhr.onerror = () => reject(new Error("Network error uploading file"));
+      xhr.send(file);
+    }),
+
+  muteChannel: (
+    workspaceSlug: string,
+    accessToken: string,
+    channelId: string,
+    muted: boolean
+  ) =>
+    request<ChannelMemberDTO>(`/api/v1/channels/${channelId}/mute`, {
+      workspaceSlug,
+      accessToken,
+      init: { method: "PATCH", body: JSON.stringify({ muted }) },
+    }),
+
+  listNotifications: (workspaceSlug: string, accessToken: string, unreadOnly = false) =>
+    request<NotificationDTO[]>(
+      `/api/v1/notifications${unreadOnly ? "?unread_only=true" : ""}`,
+      { workspaceSlug, accessToken }
+    ),
+
+  markNotificationsRead: (workspaceSlug: string, accessToken: string) =>
+    request<void>("/api/v1/notifications/read", {
+      workspaceSlug,
+      accessToken,
+      init: { method: "POST" },
+    }),
 
   createInvite: (workspaceSlug: string, accessToken: string, payload: CreateInviteRequest) =>
     request<InviteDTO>("/api/v1/invites", {

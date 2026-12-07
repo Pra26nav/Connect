@@ -20,9 +20,17 @@ class Settings(BaseSettings):
     redis_url: str = "redis://localhost:6379/0"
 
     minio_endpoint: str = "http://localhost:9000"
+    minio_public_endpoint: str | None = None
     minio_access_key: str = "minioadmin"
     minio_secret_key: str = "minioadmin"
     minio_bucket: str = "connect-uploads"
+    minio_region: str = "us-east-1"
+    upload_max_bytes: int = 25 * 1024 * 1024
+    upload_presign_ttl_seconds: int = 300
+
+    # Rate limiting (token bucket)
+    rate_limit_capacity: int = 60
+    rate_limit_refill_per_second: float = 1.0
 
     meilisearch_url: str = "http://localhost:7700"
     meilisearch_master_key: str = "connect_dev_meili_key"

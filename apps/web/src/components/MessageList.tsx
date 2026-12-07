@@ -2,6 +2,7 @@ import { lazy, Suspense, useEffect, useRef, useState, type FormEvent } from "rea
 import { useVirtualizer } from "@tanstack/react-virtual";
 import type { PresenceStatus, WorkspaceMemberDTO, WorkspaceRole } from "@connect/shared-types";
 import type { ClientMessage } from "../lib/cache";
+import { LazyImage } from "./LazyImage";
 
 const EmojiPicker = lazy(() => import("./EmojiPicker"));
 
@@ -321,6 +322,66 @@ export function MessageList({
                   </form>
                 ) : (
                   <div className="message-body">{message.text}</div>
+                )}
+
+                {!isDeleted && message.attachments && message.attachments.length > 0 && (
+                  <div className="attachments-list">
+                    {message.attachments.map((att) => {
+                      const isImage = att.content_type.startsWith("image/") && att.url;
+                      return isImage ? (
+                        <div key={att.key} className="attachment-image-card">
+                          <LazyImage src={att.url!} alt={att.filename} />
+                          <span className="attachment-caption">{att.filename}</span>
+                        </div>
+                      ) : (
+                        <a
+                          key={att.key}
+                          href={att.url ?? "#"}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="attachment-file-chip"
+                        >
+                          <span>📎 {att.filename}</span>
+                          <span className="attachment-size">
+                            {Math.max(1, Math.round(att.size_bytes / 1024))} KB
+                          </span>
+                        </a>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {!isDeleted && message.unfurls && message.unfurls.length > 0 && (
+                  <div className="unfurls-list">
+                    {message.unfurls.map((unfurl) => (
+                      <a
+                        key={unfurl.url}
+                        href={unfurl.url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="unfurl-card"
+                      >
+                        <div className="unfurl-meta">
+                          {unfurl.site_name && (
+                            <span className="unfurl-site">{unfurl.site_name}</span>
+                          )}
+                          {unfurl.title && (
+                            <span className="unfurl-title">{unfurl.title}</span>
+                          )}
+                          {unfurl.description && (
+                            <span className="unfurl-desc">{unfurl.description}</span>
+                          )}
+                        </div>
+                        {unfurl.image && (
+                          <LazyImage
+                            src={unfurl.image}
+                            alt={unfurl.title ?? "Link preview"}
+                            className="unfurl-thumb"
+                          />
+                        )}
+                      </a>
+                    ))}
+                  </div>
                 )}
 
                 {reactionEntries.length > 0 && !isDeleted && (

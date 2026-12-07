@@ -1,4 +1,6 @@
 import {
+  ChangeEvent,
+  DragEvent,
   FormEvent,
   KeyboardEvent,
   useCallback,
@@ -8,7 +10,12 @@ import {
   useState,
 } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import type { ChannelType, WorkspaceMemberDTO, WorkspaceRole } from "@connect/shared-types";
+import type {
+  ChannelType,
+  MessageAttachmentDTO,
+  WorkspaceMemberDTO,
+  WorkspaceRole,
+} from "@connect/shared-types";
 import { apiClient, ApiError } from "./lib/api";
 import {
   applyReactionUpdatedToCache,
@@ -72,7 +79,19 @@ export function App() {
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [createChannelOpen, setCreateChannelOpen] = useState(false);
   const [inviteModalOpen, setInviteModalOpen] = useState(false);
+  const [isDragOver, setIsDragOver] = useState(false);
+  const [uploads, setUploads] = useState<
+    Array<{
+      localId: string;
+      filename: string;
+      progress: number;
+      status: "uploading" | "done" | "error";
+      error?: string;
+      attachment?: MessageAttachmentDTO;
+    }>
+  >([]);
 
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const pendingAckTimers = useRef<Map<string, number>>(new Map());
   const typingTimeoutRef = useRef<number | null>(null);
   const lastTypingSentAtRef = useRef<number>(0);
@@ -257,12 +276,17 @@ export function App() {
   const dispatchOptimisticMessage = useCallback(
     async (
       text: string,
-      options?: { existingClientMsgId?: string; threadRootId?: string | null }
+      options?: {
+        existingClientMsgId?: string;
+        threadRootId?: string | null;
+        attachments?: MessageAttachmentDTO[];
+      }
     ) => {
       if (!workspaceSlug || !accessToken || !activeChannelId || !currentUser) return;
 
       const clientMsgId = options?.existingClientMsgId ?? crypto.randomUUID();
       const threadRootId = options?.threadRootId ?? null;
+      const attachments = options?.attachments ?? [];
 
       if (options?.existingClientMsgId) {
         updateOptimisticStatus(
@@ -284,7 +308,7 @@ export function App() {
           client_msg_id: clientMsgId,
           thread_root_id: threadRootId,
           reply_count: 0,
-          attachments: [],
+          attachments,
           reactions: {},
           schema_version: 1,
           created_at: new Date().toISOString(),
@@ -293,14 +317,17 @@ export function App() {
         upsertOptimisticMessage(queryClient, workspaceSlug, activeChannelId, optimistic);
       }
 
+      // If attachments are present, send via REST so attachments are persisted directly
       const sentViaWs =
-        socketClient?.sendFrame({
+        attachments.length === 0 &&
+        (socketClient?.sendFrame({
           type: "message.send",
           channel_id: activeChannelId,
           text,
           client_msg_id: clientMsgId,
           thread_root_id: threadRootId,
-        }) ?? false;
+        }) ??
+          false);
 
       if (sentViaWs) {
         const timeoutId = window.setTimeout(() => {
@@ -331,6 +358,7 @@ export function App() {
             text,
             client_msg_id: clientMsgId,
             thread_root_id: threadRootId,
+            attachments,
           }
         );
         upsertOptimisticMessage(queryClient, workspaceSlug, activeChannelId, {
@@ -362,17 +390,101 @@ export function App() {
     ]
   );
 
+  const handleUploadFiles = async (files: FileList | File[]) => {
+    if (!workspaceSlug || !accessToken || !activeChannelId) return;
+    for (const file of Array.from(files)) {
+      const localId = crypto.randomUUID();
+      setUploads((prev) => [
+        ...prev,
+        { localId, filename: file.name, progress: 0, status: "uploading" },
+      ]);
+
+      try {
+        const presigned = await apiClient.presignUpload(workspaceSlug, accessToken, {
+          filename: file.name,
+          content_type: file.type || "application/octet-stream",
+          size_bytes: file.size,
+          channel_id: activeChannelId,
+        });
+        await apiClient.uploadFileToPresignedUrl(presigned.upload_url, file, (percent) => {
+          setUploads((prev) =>
+            prev.map((u) => (u.localId === localId ? { ...u, progress: percent } : u))
+          );
+        });
+        const attachment: MessageAttachmentDTO = {
+          key: presigned.key,
+          filename: presigned.filename,
+          content_type: presigned.content_type,
+          size_bytes: presigned.size_bytes,
+          url: presigned.get_url,
+        };
+        setUploads((prev) =>
+          prev.map((u) =>
+            u.localId === localId
+              ? { ...u, progress: 100, status: "done", attachment }
+              : u
+          )
+        );
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "Upload failed";
+        setUploads((prev) =>
+          prev.map((u) =>
+            u.localId === localId ? { ...u, status: "error", error: msg } : u
+          )
+        );
+      }
+    }
+  };
+
+  const handleDrop = (e: DragEvent<HTMLElement>) => {
+    e.preventDefault();
+    setIsDragOver(false);
+    if (e.dataTransfer.files?.length) {
+      void handleUploadFiles(e.dataTransfer.files);
+    }
+  };
+
+  const handleFileChange = (e: ChangeEvent<HTMLInputElement>) => {
+    if (e.target.files?.length) {
+      void handleUploadFiles(e.target.files);
+      e.target.value = "";
+    }
+  };
+
+  const handleToggleMute = async () => {
+    if (!workspaceSlug || !accessToken || !activeChannel) return;
+    try {
+      const updated = await apiClient.muteChannel(
+        workspaceSlug,
+        accessToken,
+        activeChannel.id,
+        !activeChannel.muted
+      );
+      queryClient.setQueryData(
+        channelsQueryKey(workspaceSlug),
+        (prev: typeof channelsQuery.data) =>
+          prev?.map((c) => (c.id === activeChannel.id ? { ...c, muted: updated.muted } : c))
+      );
+    } catch (err) {
+      announceAlert(err instanceof Error ? err.message : "Failed to update mute setting");
+    }
+  };
+
   const handleSubmitMessage = (e: FormEvent) => {
     e.preventDefault();
-    const trimmed = draft.trim();
+    const readyAttachments = uploads
+      .filter((u) => u.status === "done" && u.attachment)
+      .map((u) => u.attachment!);
+    const trimmed = draft.trim() || (readyAttachments.length > 0 ? "Shared attachment" : "");
     if (!trimmed || !activeChannelId) return;
     setDraft("");
+    setUploads((prev) => prev.filter((u) => u.status === "uploading"));
     if (typingTimeoutRef.current !== null) {
       window.clearTimeout(typingTimeoutRef.current);
       typingTimeoutRef.current = null;
     }
     socketClient?.sendFrame({ type: "typing.stop", channel_id: activeChannelId });
-    void dispatchOptimisticMessage(trimmed);
+    void dispatchOptimisticMessage(trimmed, { attachments: readyAttachments });
   };
 
   const handleDraftChange = (val: string) => {
@@ -640,8 +752,16 @@ export function App() {
 
       <main
         id="main-content"
-        className={`main-pane ${mobileTab === "thread" && activeThreadRootId ? "mobile-hidden" : ""}`}
+        className={`main-pane ${mobileTab === "thread" && activeThreadRootId ? "mobile-hidden" : ""} ${
+          isDragOver ? "drag-active" : ""
+        }`}
         tabIndex={-1}
+        onDragOver={(e) => {
+          e.preventDefault();
+          setIsDragOver(true);
+        }}
+        onDragLeave={() => setIsDragOver(false)}
+        onDrop={handleDrop}
       >
         <header className="main-header">
           <div className="header-left">
@@ -676,6 +796,16 @@ export function App() {
           </div>
 
           <div className="header-right">
+            {activeChannel?.is_member && (
+              <button
+                type="button"
+                className="btn-secondary"
+                onClick={() => void handleToggleMute()}
+                title={activeChannel.muted ? "Unmute channel notifications" : "Mute channel"}
+              >
+                {activeChannel.muted ? "🔕 Muted" : "🔔 Mute"}
+              </button>
+            )}
             <span className={`ws-status-pill status-${wsStatus}`} title={`WebSocket: ${wsStatus}`}>
               <span className="ws-status-dot" aria-hidden="true" />
               {wsStatus === "connected"
@@ -745,11 +875,66 @@ export function App() {
         </div>
 
         <div className="composer">
+          {uploads.length > 0 && (
+            <div className="upload-queue" aria-label="File uploads">
+              {uploads.map((u) => (
+                <div key={u.localId} className={`upload-item status-${u.status}`}>
+                  <div className="upload-item-head">
+                    <span>{u.filename}</span>
+                    <span>
+                      {u.status === "uploading"
+                        ? `${u.progress}%`
+                        : u.status === "done"
+                          ? "Ready"
+                          : u.error ?? "Error"}
+                    </span>
+                    <button
+                      type="button"
+                      className="link-button"
+                      onClick={() =>
+                        setUploads((prev) => prev.filter((item) => item.localId !== u.localId))
+                      }
+                      aria-label={`Remove ${u.filename}`}
+                    >
+                      ✕
+                    </button>
+                  </div>
+                  <div className="upload-progress-track">
+                    <div
+                      className="upload-progress-bar"
+                      style={{ width: `${u.progress}%` }}
+                    />
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
           <form className="composer-form" onSubmit={handleSubmitMessage}>
+            <input
+              ref={fileInputRef}
+              type="file"
+              multiple
+              className="sr-only"
+              onChange={handleFileChange}
+              aria-label="Attach files"
+            />
+            <button
+              type="button"
+              className="icon-button"
+              onClick={() => fileInputRef.current?.click()}
+              disabled={!activeChannelId}
+              title="Attach file (or drag and drop)"
+              aria-label="Attach file"
+            >
+              📎
+            </button>
             <input
               className="composer-input"
               placeholder={
-                activeChannel ? `Message #${activeChannel.name}` : "Select a channel..."
+                activeChannel
+                  ? `Message #${activeChannel.name} (or drop files)`
+                  : "Select a channel..."
               }
               value={draft}
               onChange={(e) => handleDraftChange(e.target.value)}
@@ -760,7 +945,10 @@ export function App() {
             <button
               className="composer-button"
               type="submit"
-              disabled={!draft.trim() || !activeChannelId}
+              disabled={
+                (!draft.trim() && !uploads.some((u) => u.status === "done")) ||
+                !activeChannelId
+              }
             >
               Send
             </button>

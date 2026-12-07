@@ -1473,3 +1473,174 @@ body,
   display: flex;
   gap: var(--space-2);
 }
+
+
+/* ==========================================================================
+   Drag-and-Drop Uploads, LazyImage (IntersectionObserver), & Link Unfurl Cards
+   ========================================================================== */
+
+.main-pane.drag-active {
+  outline: 2px dashed var(--color-brand-accent);
+  outline-offset: -4px;
+  background: var(--color-brand-accent-subtle);
+}
+
+.upload-queue {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-bottom: var(--space-2);
+}
+
+.upload-item {
+  min-width: 200px;
+  max-width: 280px;
+  background: var(--color-bg-surface);
+  border: 1px solid var(--color-border-default);
+  border-radius: var(--radius-sm);
+  padding: var(--space-2);
+  font-size: var(--text-xs);
+}
+
+.upload-item.status-error {
+  border-color: var(--color-status-danger);
+  color: var(--color-status-danger);
+}
+
+.upload-item-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  margin-bottom: var(--space-1);
+}
+
+.upload-progress-track {
+  height: 4px;
+  width: 100%;
+  background: var(--color-border-subtle);
+  border-radius: var(--radius-full);
+  overflow: hidden;
+}
+
+.upload-progress-bar {
+  height: 100%;
+  background: var(--color-brand-accent);
+  transition: width 120ms ease;
+}
+
+.attachments-list,
+.unfurls-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+}
+
+.attachment-image-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-width: 340px;
+}
+
+.attachment-caption {
+  font-size: var(--text-xs);
+  color: var(--color-text-muted);
+}
+
+.attachment-file-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  max-width: 320px;
+  padding: var(--space-2) var(--space-3);
+  background: var(--color-bg-surface);
+  border: 1px solid var(--color-border-default);
+  border-radius: var(--radius-md);
+  color: var(--color-text-link);
+  text-decoration: none;
+  font-size: var(--text-sm);
+}
+
+.attachment-size {
+  font-size: var(--text-xs);
+  color: var(--color-text-muted);
+}
+
+.lazy-image-wrap {
+  position: relative;
+  min-height: 120px;
+  max-width: 340px;
+  border-radius: var(--radius-md);
+  overflow: hidden;
+  border: 1px solid var(--color-border-subtle);
+  background: var(--color-bg-surface);
+}
+
+.lazy-image-skeleton {
+  position: absolute;
+  inset: 0;
+  height: 100%;
+}
+
+.lazy-image {
+  display: block;
+  max-width: 100%;
+  max-height: 240px;
+  object-fit: cover;
+  opacity: 0;
+  transition: opacity 180ms ease;
+}
+
+.lazy-image.is-loaded {
+  opacity: 1;
+}
+
+.unfurl-card {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-3);
+  max-width: 520px;
+  padding: var(--space-3);
+  border-left: 3px solid var(--color-brand-accent);
+  background: var(--color-bg-surface);
+  border-radius: var(--radius-sm);
+  text-decoration: none;
+  color: inherit;
+}
+
+.unfurl-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.unfurl-site {
+  font-size: var(--text-xs);
+  color: var(--color-text-muted);
+  font-weight: var(--font-semibold);
+}
+
+.unfurl-title {
+  font-size: var(--text-sm);
+  font-weight: var(--font-bold);
+  color: var(--color-text-link);
+}
+
+.unfurl-desc {
+  font-size: var(--text-xs);
+  color: var(--color-text-secondary);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.unfurl-thumb {
+  width: 72px;
+  min-height: 72px;
+  flex-shrink: 0;
+}

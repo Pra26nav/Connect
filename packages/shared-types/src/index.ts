@@ -68,6 +68,14 @@ export interface MessageAttachmentDTO {
   url?: string | null;
 }
 
+export interface LinkUnfurlDTO {
+  url: string;
+  title?: string | null;
+  description?: string | null;
+  image?: string | null;
+  site_name?: string | null;
+}
+
 export interface MessageDTO {
   id: string;
   workspace_id: string;
@@ -79,6 +87,7 @@ export interface MessageDTO {
   thread_root_id?: string | null;
   reply_count: number;
   attachments: MessageAttachmentDTO[];
+  unfurls?: LinkUnfurlDTO[];
   reactions: Record<string, number>;
   schema_version: number;
   edited_at?: string | null;
@@ -192,6 +201,36 @@ export interface ChannelMemberDTO {
   joined_at: string;
 }
 
+export interface PresignUploadRequest {
+  filename: string;
+  content_type: string;
+  size_bytes: number;
+  channel_id?: string | null;
+}
+
+export interface PresignUploadResponse {
+  key: string;
+  filename: string;
+  content_type: string;
+  size_bytes: number;
+  upload_url: string;
+  get_url: string;
+  expires_in: number;
+}
+
+export interface NotificationDTO {
+  id: string;
+  workspace_id: string;
+  user_id: string;
+  channel_id: string;
+  message_id: string;
+  author_id: string;
+  kind: "mention" | "thread_reply" | "channel_message";
+  text_preview: string;
+  read_at?: string | null;
+  created_at: string;
+}
+
 export interface HealthCheckResponse {
   status: "ok" | "degraded";
   mongodb: "ok" | "error";
@@ -264,6 +303,13 @@ export type ServerWSFrame =
       user_id: string;
       active: boolean;
       reactions: Record<string, number>;
+    }
+  | {
+      type: "message.unfurls_updated";
+      workspace_id: string;
+      channel_id: string;
+      message_id: string;
+      unfurls: LinkUnfurlDTO[];
     }
   | { type: "channel.created"; workspace_id: string; channel: ChannelDTO }
   | { type: "typing.start"; workspace_id: string; channel_id: string; user_id: string }

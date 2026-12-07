@@ -1,3 +1,4 @@
+import re
 from typing import Any
 
 from beanie import PydanticObjectId
@@ -10,17 +11,40 @@ from connect_api.models import (
     Channel,
     ChannelMember,
     LastMessageSummary,
+    Membership,
     Message,
     MessageAttachment,
+    Notification,
     Reaction,
+    User,
 )
 from connect_api.schemas import MessageOut, ReactionToggleOut
 from connect_api.ws.pubsub import PubSubRoomManager
 
 channel_repo = TenantScopedRepository(Channel)
 channel_member_repo = TenantScopedRepository(ChannelMember)
+membership_repo = TenantScopedRepository(Membership)
 message_repo = TenantScopedRepository(Message)
+notification_repo = TenantScopedRepository(Notification)
 reaction_repo = TenantScopedRepository(Reaction)
+
+URL_REGEX = re.compile(r"https?://[^\s<>\"'()]+", re.IGNORECASE)
+MENTION_REGEX = re.compile(r"(?<![A-Za-z0-9._-])@([a-zA-Z0-9_-]{2,64})")
+
+
+def extract_urls(text: str) -> list[str]:
+    seen: list[str] = []
+    for match in URL_REGEX.findall(text):
+        cleaned = match.rstrip(".,;:!?")
+        if cleaned not in seen:
+            seen.append(cleaned)
+        if len(seen) >= 5:
+            break
+    return seen
+
+
+def extract_mention_usernames(text: str) -> list[str]:
+    return sorted({m.lower() for m in MENTION_REGEX.findall(text)})
 
 
 def message_to_out(msg: Message) -> MessageOut:
@@ -37,6 +61,7 @@ def message_to_out(msg: Message) -> MessageOut:
         reply_count=msg.reply_count,
         reactions=cleaned_reactions,
         attachments=msg.attachments,
+        unfurls=msg.unfurls,
         schema_version=msg.schema_version,
         edited_at=msg.edited_at,
         deleted_at=msg.deleted_at,
@@ -146,8 +171,68 @@ async def send_channel_message(
             workspace_id,
             str(inserted.id),
         )
+        urls = extract_urls(text)
+        if urls:
+            await clients.arq_pool.enqueue_job(
+                "unfurl_message_links",
+                workspace_id,
+                channel_id,
+                str(inserted.id),
+                urls,
+            )
+
+    await _create_mention_notifications(
+        workspace_id=workspace_id,
+        channel_id=channel_id,
+        message_id=str(inserted.id),
+        author_id=author_id,
+        text=text,
+    )
 
     return out, False
+
+
+async def _create_mention_notifications(
+    *,
+    workspace_id: str,
+    channel_id: str,
+    message_id: str,
+    author_id: str,
+    text: str,
+) -> None:
+    usernames = extract_mention_usernames(text)
+    if not usernames:
+        return
+
+    mentioned_users = await User.find({"username": {"$in": usernames}}).to_list()
+    if not mentioned_users:
+        return
+
+    for user in mentioned_users:
+        target_uid = str(user.id)
+        if target_uid == author_id:
+            continue
+        ws_member = await membership_repo.find_one(workspace_id, {"user_id": target_uid})
+        if ws_member is None:
+            continue
+        ch_member = await channel_member_repo.find_one(
+            workspace_id,
+            {"channel_id": channel_id, "user_id": target_uid},
+        )
+        if ch_member is not None and ch_member.muted:
+            continue
+        await notification_repo.insert(
+            workspace_id,
+            Notification(
+                workspace_id=workspace_id,
+                user_id=target_uid,
+                channel_id=channel_id,
+                message_id=message_id,
+                author_id=author_id,
+                kind="mention",
+                text_preview=text[:180],
+            ),
+        )
 
 
 async def toggle_message_reaction(

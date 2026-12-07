@@ -18,6 +18,7 @@ from fastapi import (
 from pymongo import DESCENDING
 from tenant_core import TenantScopedRepository
 
+from connect_api.audit import record_audit_event
 from connect_api.config import get_settings
 from connect_api.db import clients
 from connect_api.deps import (
@@ -27,15 +28,19 @@ from connect_api.deps import (
     require_permission,
 )
 from connect_api.models import (
+    AuditEvent,
     Channel,
     ChannelMember,
     Membership,
     Message,
+    Notification,
     User,
     Workspace,
     WorkspaceInvite,
 )
+from connect_api.ratelimit import rate_limit
 from connect_api.schemas import (
+    AuditEventOut,
     AuthTokenOut,
     ChannelMemberOut,
     ChannelOut,
@@ -50,7 +55,11 @@ from connect_api.schemas import (
     MembershipOut,
     MeOut,
     MessageOut,
+    MuteChannelIn,
+    NotificationOut,
     PresenceOut,
+    PresignUploadIn,
+    PresignUploadOut,
     ReactionToggleOut,
     RegisterRequest,
     ToggleReactionIn,
@@ -67,6 +76,7 @@ from connect_api.security import (
     hash_refresh_token,
     verify_password,
 )
+from connect_api.uploads import create_presigned_upload
 from connect_api.ws import (
     message_to_out,
     room_manager,
@@ -82,6 +92,8 @@ channel_repo = TenantScopedRepository(Channel)
 channel_member_repo = TenantScopedRepository(ChannelMember)
 message_repo = TenantScopedRepository(Message)
 invite_repo = TenantScopedRepository(WorkspaceInvite)
+notification_repo = TenantScopedRepository(Notification)
+audit_repo = TenantScopedRepository(AuditEvent)
 
 
 def _slugify(value: str) -> str:
@@ -275,13 +287,24 @@ async def register_user(request: Request, payload: RegisterRequest) -> UserOut:
 
 @router.post("/api/v1/auth/login", response_model=AuthTokenOut, tags=["auth"])
 async def login(
+    request: Request,
     payload: LoginRequest,
     response: Response,
     workspace_id: str = Depends(get_tenant_workspace_id),
 ) -> AuthTokenOut:
     email = payload.email.strip().lower()
     user = await User.find_one(User.email == email)
+    ip_addr = request.client.host if request.client else None
     if user is None or not verify_password(payload.password, user.password_hash):
+        await record_audit_event(
+            workspace_id=workspace_id,
+            actor_id=str(user.id) if user is not None else "anonymous",
+            action="auth.login_failed",
+            target_type="user",
+            target_id=str(user.id) if user is not None else None,
+            ip_address=ip_addr,
+            details={"email": email},
+        )
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid email or password",
@@ -299,6 +322,15 @@ async def login(
             detail="User does not belong to this workspace",
         )
 
+    await record_audit_event(
+        workspace_id=workspace_id,
+        actor_id=str(user.id),
+        action="auth.login",
+        target_type="user",
+        target_id=str(user.id),
+        ip_address=ip_addr,
+        details={"role": membership.role},
+    )
     return await _issue_session_tokens(response, user=user, membership=membership)
 
 
@@ -398,8 +430,10 @@ async def _consume_invite(workspace_id: str, code: str, user_id: str) -> Members
     tags=["invites"],
 )
 async def create_invite(
+    request: Request,
     payload: CreateInviteIn,
     auth: AuthContext = Depends(require_permission(Permission.MEMBER_INVITE)),
+    _rl: AuthContext = Depends(rate_limit("invites", capacity=10, refill_per_second=0.2)),
 ) -> InviteOut:
     code = secrets.token_urlsafe(16)
     invite = await invite_repo.insert(
@@ -412,6 +446,15 @@ async def create_invite(
             expires_at=datetime.now(UTC) + timedelta(hours=payload.expires_in_hours),
             max_uses=payload.max_uses,
         ),
+    )
+    await record_audit_event(
+        workspace_id=auth.workspace_id,
+        actor_id=auth.user_id,
+        action="invite.created",
+        target_type="workspace_invite",
+        target_id=str(invite.id),
+        ip_address=request.client.host if request.client else None,
+        details={"role": payload.role},
     )
     return InviteOut(
         id=str(invite.id),
@@ -521,8 +564,9 @@ async def list_channels(auth: AuthContext = Depends(get_current_auth)) -> list[C
     tags=["channels"],
 )
 async def create_channel(
+    request: Request,
     payload: CreateChannelIn,
-    auth: AuthContext = Depends(get_current_auth),
+    auth: AuthContext = Depends(rate_limit("channels", capacity=10, refill_per_second=0.5)),
 ) -> ChannelOut:
     required_perm = (
         Permission.CHANNEL_CREATE_PRIVATE
@@ -583,6 +627,15 @@ async def create_channel(
                 ),
             )
 
+    await record_audit_event(
+        workspace_id=auth.workspace_id,
+        actor_id=auth.user_id,
+        action="channel.created",
+        target_type="channel",
+        target_id=str(channel.id),
+        ip_address=request.client.host if request.client else None,
+        details={"slug": slug, "channel_type": payload.channel_type},
+    )
     return _channel_to_out(channel, creator_member)
 
 
@@ -677,6 +730,139 @@ async def _assert_channel_access(auth: AuthContext, channel_id: str) -> Channel:
     return channel
 
 
+@router.patch(
+    "/api/v1/channels/{channel_id}/mute",
+    response_model=ChannelMemberOut,
+    tags=["channels"],
+)
+async def mute_channel(
+    channel_id: str,
+    payload: MuteChannelIn,
+    auth: AuthContext = Depends(get_current_auth),
+) -> ChannelMemberOut:
+    channel = await channel_repo.get_by_id(auth.workspace_id, channel_id)
+    if channel is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Channel not found")
+
+    updated = await channel_member_repo.update_one(
+        auth.workspace_id,
+        {"channel_id": channel_id, "user_id": auth.user_id},
+        {"$set": {"muted": payload.muted}},
+    )
+    if updated is None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Join the channel before updating mute settings",
+        )
+    return _channel_member_to_out(updated)
+
+
+@router.get("/api/v1/notifications", response_model=list[NotificationOut], tags=["notifications"])
+async def list_notifications(
+    unread_only: bool = Query(default=False),
+    limit: int = Query(default=50, ge=1, le=100),
+    auth: AuthContext = Depends(get_current_auth),
+) -> list[NotificationOut]:
+    query: dict[str, object] = {"user_id": auth.user_id}
+    if unread_only:
+        query["read_at"] = None
+    items = await notification_repo.find_many(
+        auth.workspace_id,
+        query,
+        sort=[("created_at", DESCENDING)],
+        limit=limit,
+    )
+    return [
+        NotificationOut(
+            id=str(n.id),
+            workspace_id=n.workspace_id,
+            user_id=n.user_id,
+            channel_id=n.channel_id,
+            message_id=n.message_id,
+            author_id=n.author_id,
+            kind=n.kind,
+            text_preview=n.text_preview,
+            read_at=n.read_at,
+            digest_sent_at=n.digest_sent_at,
+            created_at=n.created_at,
+        )
+        for n in items
+    ]
+
+
+@router.post(
+    "/api/v1/notifications/read",
+    status_code=status.HTTP_204_NO_CONTENT,
+    tags=["notifications"],
+)
+async def mark_notifications_read(auth: AuthContext = Depends(get_current_auth)) -> None:
+    collection = Notification.get_pymongo_collection()
+    await collection.update_many(
+        {"workspace_id": auth.workspace_id, "user_id": auth.user_id, "read_at": None},
+        {"$set": {"read_at": datetime.now(UTC)}},
+    )
+
+
+@router.post(
+    "/api/v1/uploads/presign",
+    response_model=PresignUploadOut,
+    tags=["uploads"],
+)
+async def presign_upload(
+    request: Request,
+    payload: PresignUploadIn,
+    auth: AuthContext = Depends(rate_limit("uploads", capacity=20, refill_per_second=0.5)),
+) -> PresignUploadOut:
+    try:
+        presigned = create_presigned_upload(
+            workspace_id=auth.workspace_id,
+            filename=payload.filename,
+            content_type=payload.content_type,
+            size_bytes=payload.size_bytes,
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
+        ) from exc
+
+    await record_audit_event(
+        workspace_id=auth.workspace_id,
+        actor_id=auth.user_id,
+        action="upload.presigned",
+        target_type="upload",
+        target_id=presigned.key,
+        ip_address=request.client.host if request.client else None,
+        details={"content_type": presigned.content_type, "size_bytes": presigned.size_bytes},
+    )
+    return presigned
+
+
+@router.get("/api/v1/audit-events", response_model=list[AuditEventOut], tags=["audit"])
+async def list_audit_events(
+    limit: int = Query(default=50, ge=1, le=200),
+    auth: AuthContext = Depends(require_permission(Permission.WORKSPACE_MANAGE)),
+) -> list[AuditEventOut]:
+    events = await audit_repo.find_many(
+        auth.workspace_id,
+        sort=[("occurred_at", DESCENDING)],
+        limit=limit,
+    )
+    return [
+        AuditEventOut(
+            id=str(e.id),
+            workspace_id=e.workspace_id,
+            occurred_at=e.occurred_at,
+            actor_id=e.actor_id,
+            action=e.action,
+            target_type=e.target_type,
+            target_id=e.target_id,
+            ip_address=e.ip_address,
+            details=e.details,
+        )
+        for e in events
+    ]
+
+
 @router.get("/api/v1/presence", response_model=PresenceOut, tags=["presence"])
 async def get_workspace_presence(
     auth: AuthContext = Depends(get_current_auth),
@@ -753,6 +939,7 @@ async def create_message(
     channel_id: str,
     payload: CreateMessageIn,
     auth: AuthContext = Depends(require_permission(Permission.MESSAGE_SEND)),
+    _rl: AuthContext = Depends(rate_limit("messages", capacity=30, refill_per_second=2.0)),
 ) -> MessageOut:
     await _assert_channel_access(auth, channel_id)
     try:
@@ -823,6 +1010,7 @@ async def update_message(
     tags=["messages"],
 )
 async def delete_message(
+    request: Request,
     channel_id: str,
     message_id: str,
     auth: AuthContext = Depends(get_current_auth),
@@ -858,6 +1046,15 @@ async def delete_message(
             "message_id": message_id,
             "deleted_at": deleted_at.isoformat(),
         },
+    )
+    await record_audit_event(
+        workspace_id=auth.workspace_id,
+        actor_id=auth.user_id,
+        action="message.deleted",
+        target_type="message",
+        target_id=message_id,
+        ip_address=request.client.host if request.client else None,
+        details={"channel_id": channel_id},
     )
 
 
