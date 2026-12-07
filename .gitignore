@@ -1,0 +1,19 @@
+# Node / JS
+node_modules/
+dist/
+.vite/
+*.tsbuildinfo
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+
+# Env & local data
+.env
+.env.local
+.DS_Store
+Thumbs.db

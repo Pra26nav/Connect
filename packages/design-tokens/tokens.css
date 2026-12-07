@@ -1,0 +1,221 @@
+/* ==========================================================================
+   Connect Design Tokens
+   Plain CSS Custom Properties with light default, [data-theme="dark"],
+   and @media (prefers-color-scheme: dark) support.
+   ========================================================================== */
+
+:root {
+  color-scheme: light;
+
+  /* --- Brand & Accent Colors --- */
+  --color-brand-primary: #4a154b;
+  --color-brand-primary-hover: #611f69;
+  --color-brand-accent: #1264a3;
+  --color-brand-accent-hover: #0b4c8c;
+  --color-brand-accent-subtle: #e8f3fc;
+
+  /* --- Surface & Background Colors --- */
+  --color-bg-canvas: #ffffff;
+  --color-bg-surface: #f8f8f8;
+  --color-bg-elevated: #ffffff;
+  --color-bg-hover: #f2f4f7;
+  --color-bg-active: #e8f3fc;
+  --color-bg-sidebar: #3f0e40;
+  --color-bg-sidebar-hover: #350d36;
+  --color-bg-sidebar-active: #1164a3;
+  --color-bg-workspace-rail: #2b092c;
+  --color-bg-input: #ffffff;
+
+  /* --- Text Colors --- */
+  --color-text-primary: #1d1c1d;
+  --color-text-secondary: #616061;
+  --color-text-muted: #868686;
+  --color-text-inverse: #ffffff;
+  --color-text-sidebar: #d1c4d1;
+  --color-text-sidebar-active: #ffffff;
+  --color-text-link: #1264a3;
+
+  /* --- Border Colors --- */
+  --color-border-subtle: #e8e8e8;
+  --color-border-default: #dddddd;
+  --color-border-strong: #bbbabd;
+  --color-border-focus: #1264a3;
+  --color-border-sidebar: rgba(255, 255, 255, 0.14);
+
+  /* --- Semantic Status Colors --- */
+  --color-status-success: #2bac76;
+  --color-status-success-bg: #eaf7f1;
+  --color-status-warning: #e8912d;
+  --color-status-warning-bg: #fdf4e8;
+  --color-status-danger: #e01e5a;
+  --color-status-danger-bg: #fce8ef;
+  --color-status-info: #1264a3;
+  --color-status-info-bg: #e8f3fc;
+
+  /* --- Presence Colors --- */
+  --color-presence-online: #2bac76;
+  --color-presence-away: #e8912d;
+  --color-presence-dnd: #e01e5a;
+  --color-presence-offline: #868686;
+
+  /* --- Spacing Scale (4px base grid) --- */
+  --space-0: 0;
+  --space-1: 0.25rem;  /* 4px */
+  --space-2: 0.5rem;   /* 8px */
+  --space-3: 0.75rem;  /* 12px */
+  --space-4: 1rem;     /* 16px */
+  --space-5: 1.25rem;  /* 20px */
+  --space-6: 1.5rem;   /* 24px */
+  --space-8: 2rem;     /* 32px */
+  --space-10: 2.5rem;  /* 40px */
+  --space-12: 3rem;    /* 48px */
+  --space-16: 4rem;    /* 64px */
+
+  /* --- Border Radius --- */
+  --radius-xs: 0.125rem; /* 2px */
+  --radius-sm: 0.25rem;  /* 4px */
+  --radius-md: 0.5rem;   /* 8px */
+  --radius-lg: 0.75rem;  /* 12px */
+  --radius-xl: 1rem;     /* 16px */
+  --radius-full: 9999px;
+
+  /* --- Elevation Shadows --- */
+  --shadow-xs: 0 1px 2px rgba(29, 28, 29, 0.06);
+  --shadow-sm: 0 1px 3px rgba(29, 28, 29, 0.1), 0 1px 2px rgba(29, 28, 29, 0.06);
+  --shadow-md: 0 4px 12px rgba(29, 28, 29, 0.12), 0 1px 3px rgba(29, 28, 29, 0.08);
+  --shadow-lg: 0 12px 28px rgba(29, 28, 29, 0.18), 0 4px 10px rgba(29, 28, 29, 0.1);
+  --shadow-focus: 0 0 0 3px rgba(18, 100, 163, 0.25);
+
+  /* --- Typography Scale --- */
+  --font-sans: "Lato", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  --text-xs: 0.75rem;     /* 12px */
+  --text-sm: 0.8125rem;   /* 13px */
+  --text-base: 0.9375rem; /* 15px */
+  --text-lg: 1.125rem;    /* 18px */
+  --text-xl: 1.375rem;    /* 22px */
+  --text-2xl: 1.75rem;    /* 28px */
+
+  --leading-tight: 1.25;
+  --leading-normal: 1.46667;
+  --leading-relaxed: 1.625;
+
+  --font-regular: 400;
+  --font-medium: 500;
+  --font-semibold: 600;
+  --font-bold: 700;
+  --font-black: 900;
+
+  /* --- Layout Dimensions --- */
+  --layout-rail-width: 68px;
+  --layout-sidebar-width: 260px;
+  --layout-header-height: 52px;
+  --z-dropdown: 100;
+  --z-modal: 200;
+  --z-toast: 300;
+}
+
+/* Explicit dark theme via [data-theme="dark"] */
+[data-theme="dark"] {
+  color-scheme: dark;
+
+  --color-brand-primary: #611f69;
+  --color-brand-primary-hover: #7c3085;
+  --color-brand-accent: #1d9bd1;
+  --color-brand-accent-hover: #36a9da;
+  --color-brand-accent-subtle: rgba(29, 155, 209, 0.16);
+
+  --color-bg-canvas: #1a1d21;
+  --color-bg-surface: #222529;
+  --color-bg-elevated: #27292e;
+  --color-bg-hover: #2c2f34;
+  --color-bg-active: rgba(29, 155, 209, 0.2);
+  --color-bg-sidebar: #19171d;
+  --color-bg-sidebar-hover: #27242c;
+  --color-bg-sidebar-active: #1164a3;
+  --color-bg-workspace-rail: #121016;
+  --color-bg-input: #222529;
+
+  --color-text-primary: #d1d2d3;
+  --color-text-secondary: #ababad;
+  --color-text-muted: #7d7e81;
+  --color-text-inverse: #ffffff;
+  --color-text-sidebar: #bcabbc;
+  --color-text-sidebar-active: #ffffff;
+  --color-text-link: #1d9bd1;
+
+  --color-border-subtle: #2c2f34;
+  --color-border-default: #35373b;
+  --color-border-strong: #565856;
+  --color-border-focus: #1d9bd1;
+  --color-border-sidebar: rgba(255, 255, 255, 0.1);
+
+  --color-status-success: #2bac76;
+  --color-status-success-bg: rgba(43, 172, 118, 0.16);
+  --color-status-warning: #e8912d;
+  --color-status-warning-bg: rgba(232, 145, 45, 0.16);
+  --color-status-danger: #e01e5a;
+  --color-status-danger-bg: rgba(224, 30, 90, 0.16);
+  --color-status-info: #1d9bd1;
+  --color-status-info-bg: rgba(29, 155, 209, 0.16);
+
+  --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.3);
+  --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.4), 0 1px 2px rgba(0, 0, 0, 0.3);
+  --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.45), 0 1px 3px rgba(0, 0, 0, 0.32);
+  --shadow-lg: 0 12px 28px rgba(0, 0, 0, 0.55), 0 4px 10px rgba(0, 0, 0, 0.4);
+  --shadow-focus: 0 0 0 3px rgba(29, 155, 209, 0.35);
+}
+
+/* System dark mode fallback when not explicitly forced to light */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+
+    --color-brand-primary: #611f69;
+    --color-brand-primary-hover: #7c3085;
+    --color-brand-accent: #1d9bd1;
+    --color-brand-accent-hover: #36a9da;
+    --color-brand-accent-subtle: rgba(29, 155, 209, 0.16);
+
+    --color-bg-canvas: #1a1d21;
+    --color-bg-surface: #222529;
+    --color-bg-elevated: #27292e;
+    --color-bg-hover: #2c2f34;
+    --color-bg-active: rgba(29, 155, 209, 0.2);
+    --color-bg-sidebar: #19171d;
+    --color-bg-sidebar-hover: #27242c;
+    --color-bg-sidebar-active: #1164a3;
+    --color-bg-workspace-rail: #121016;
+    --color-bg-input: #222529;
+
+    --color-text-primary: #d1d2d3;
+    --color-text-secondary: #ababad;
+    --color-text-muted: #7d7e81;
+    --color-text-inverse: #ffffff;
+    --color-text-sidebar: #bcabbc;
+    --color-text-sidebar-active: #ffffff;
+    --color-text-link: #1d9bd1;
+
+    --color-border-subtle: #2c2f34;
+    --color-border-default: #35373b;
+    --color-border-strong: #565856;
+    --color-border-focus: #1d9bd1;
+    --color-border-sidebar: rgba(255, 255, 255, 0.1);
+
+    --color-status-success: #2bac76;
+    --color-status-success-bg: rgba(43, 172, 118, 0.16);
+    --color-status-warning: #e8912d;
+    --color-status-warning-bg: rgba(232, 145, 45, 0.16);
+    --color-status-danger: #e01e5a;
+    --color-status-danger-bg: rgba(224, 30, 90, 0.16);
+    --color-status-info: #1d9bd1;
+    --color-status-info-bg: rgba(29, 155, 209, 0.16);
+
+    --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.3);
+    --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.4), 0 1px 2px rgba(0, 0, 0, 0.3);
+    --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.45), 0 1px 3px rgba(0, 0, 0, 0.32);
+    --shadow-lg: 0 12px 28px rgba(0, 0, 0, 0.55), 0 4px 10px rgba(0, 0, 0, 0.4);
+    --shadow-focus: 0 0 0 3px rgba(29, 155, 209, 0.35);
+  }
+}

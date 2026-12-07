@@ -1,0 +1,15 @@
+{
+  "name": "@connect/design-tokens",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Plain CSS design tokens for Connect",
+  "main": "./tokens.css",
+  "style": "./tokens.css",
+  "exports": {
+    ".": "./tokens.css",
+    "./tokens.css": "./tokens.css"
+  },
+  "files": [
+    "tokens.css"
+  ]
+}

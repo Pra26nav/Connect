@@ -1,0 +1,20 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "connect-worker"
+version = "0.1.0"
+description = "ARQ async Redis worker sharing models with connect-api"
+requires-python = ">=3.11"
+dependencies = [
+  "arq>=0.26.1",
+  "connect-api",
+  "httpx>=0.27.2",
+  "redis>=5.2.0",
+  "tenant-core",
+  "watchfiles>=1.0.0",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/connect_worker"]

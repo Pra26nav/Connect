@@ -1,0 +1,20 @@
+{
+  "name": "connect-monorepo",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Multi-tenant Slack clone monorepo",
+  "packageManager": "pnpm@9.15.0",
+  "engines": {
+    "node": ">=20.0.0",
+    "pnpm": ">=9.0.0"
+  },
+  "scripts": {
+    "dev:web": "pnpm --filter @connect/web dev",
+    "build:web": "pnpm --filter @connect/web build",
+    "typecheck": "pnpm -r typecheck",
+    "dev:api": "uv run --package connect-api uvicorn connect_api.main:app --reload --host 0.0.0.0 --port 8000",
+    "dev:worker": "uv run --package connect-worker arq connect_worker.main.WorkerSettings --watch apps/worker/src",
+    "seed": "uv run --package connect-api python apps/api/scripts/seed.py",
+    "test:python": "uv run pytest"
+  }
+}
