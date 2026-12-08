@@ -13,7 +13,17 @@ import {
 import { applyTenantTheme } from "./themeInjector";
 import { useAppStore, type WSStatus } from "../stores/appStore";
 
-const WS_BASE = import.meta.env.VITE_WS_URL ?? "ws://localhost:8000";
+function resolveWsBase(): string {
+  const explicit = import.meta.env.VITE_WS_URL;
+  if (explicit) return explicit;
+  if (typeof window !== "undefined") {
+    const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+    return `${proto}//${window.location.host}`;
+  }
+  return "ws://localhost:8000";
+}
+
+const WS_BASE = resolveWsBase();
 const PRESENCE_HEARTBEAT_MS = 25_000;
 const TYPING_EXPIRY_MS = 5_000;
 

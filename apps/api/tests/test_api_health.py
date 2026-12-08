@@ -8,7 +8,12 @@ def test_app_registers_expected_routes() -> None:
     openapi_paths = set(app.openapi()["paths"].keys())
     assert "/health" in openapi_paths
     assert "/api/v1/auth/register" in openapi_paths
+    assert "/api/auth/demo-login" in openapi_paths
     assert "/api/v1/auth/login" in openapi_paths
+    assert "/api/workspaces" in openapi_paths
+    assert "/api/channels" in openapi_paths
+    assert "/api/channels/{channel_id}/messages" in openapi_paths
+    assert "/api/channels/{channel_id}/read" in openapi_paths
     assert "/api/v1/auth/refresh" in openapi_paths
     assert "/api/v1/auth/logout" in openapi_paths
     assert "/api/v1/auth/me" in openapi_paths

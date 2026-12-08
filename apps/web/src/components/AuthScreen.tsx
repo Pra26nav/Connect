@@ -60,6 +60,32 @@ export function AuthScreen({
     }
   };
 
+  const performDemoLogin = async (
+    targetSlug: string,
+    options?: { email?: string; role?: "owner" | "admin" | "member" | "guest" }
+  ) => {
+    setSubmitting(true);
+    setError(null);
+    try {
+      const res = await apiClient.demoLogin(targetSlug, {
+        workspace_slug: targetSlug,
+        email: options?.email,
+        role: options?.role,
+      });
+      setSession({
+        accessToken: res.access_token,
+        workspaceSlug: targetSlug,
+        workspaceId: res.membership.workspace_id,
+        user: res.user,
+        membership: res.membership,
+      });
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Demo login failed. Check API status.");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     if (mode === "login") {
@@ -134,7 +160,7 @@ export function AuthScreen({
               type="button"
               className="btn-demo"
               disabled={submitting}
-              onClick={() => performLogin("acme", "alice@connect.local", "password123!")}
+              onClick={() => void performDemoLogin("acme", { email: "alice@connect.local" })}
             >
               {submitting ? "Signing in..." : "Demo Login (Alice · acme)"}
             </button>
@@ -151,7 +177,7 @@ export function AuthScreen({
                   setSlug(acct.slug);
                   setEmail(acct.email);
                   setPassword(acct.password);
-                  void performLogin(acct.slug, acct.email, acct.password);
+                  void performDemoLogin(acct.slug, { email: acct.email });
                 }}
               >
                 {acct.label}

@@ -59,5 +59,20 @@ export default defineConfig({
     watch: {
       usePolling: true,
     },
+    proxy: {
+      "/api": {
+        target: process.env.VITE_PROXY_TARGET ?? "http://127.0.0.1:8000",
+        changeOrigin: false,
+      },
+      "/ws": {
+        target: process.env.VITE_PROXY_WS_TARGET ?? "ws://127.0.0.1:8000",
+        ws: true,
+        changeOrigin: false,
+      },
+      "/health": {
+        target: process.env.VITE_PROXY_TARGET ?? "http://127.0.0.1:8000",
+        changeOrigin: false,
+      },
+    },
   },
 });

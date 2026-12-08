@@ -60,6 +60,12 @@ class LoginRequest(BaseModel):
     password: str
 
 
+class DemoLoginRequest(BaseModel):
+    workspace_slug: str | None = None
+    email: str | None = None
+    role: WorkspaceRole | None = None
+
+
 class AuthTokenOut(BaseModel):
     access_token: str
     token_type: Literal["bearer"] = "bearer"

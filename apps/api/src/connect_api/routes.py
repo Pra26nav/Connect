@@ -74,6 +74,7 @@ from connect_api.schemas import (
     CreateMessageIn,
     CreateWebhookIn,
     CursorPageOut,
+    DemoLoginRequest,
     DraftOut,
     DraftUpsertIn,
     HealthOut,
@@ -257,7 +258,7 @@ async def _issue_session_tokens(
         httponly=True,
         samesite="lax",
         secure=settings.app_env == "production",
-        path="/api/v1/auth",
+        path="/api",
         max_age=settings.refresh_token_ttl_seconds,
     )
     return AuthTokenOut(
@@ -380,6 +381,73 @@ async def login(
     return await _issue_session_tokens(response, user=user, membership=membership)
 
 
+@router.post("/api/auth/demo-login", response_model=AuthTokenOut, tags=["auth"])
+@router.post("/api/v1/auth/demo-login", response_model=AuthTokenOut, tags=["auth"])
+async def demo_login(
+    request: Request,
+    response: Response,
+    payload: DemoLoginRequest,
+) -> AuthTokenOut:
+    """One-click demo login for local/dev environments setting refresh cookie & scoped JWT."""
+    settings = get_settings()
+    if settings.app_env.lower() not in {"development", "dev", "local", "test"}:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Demo login is disabled outside development/test environments",
+        )
+
+    header_ws_id = getattr(request.state, "workspace_id", None)
+    header_slug = getattr(request.state, "workspace_slug", None)
+    target_slug = (payload.workspace_slug or header_slug or "acme").strip().lower()
+
+    if header_slug and payload.workspace_slug and header_slug != target_slug:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Workspace slug mismatch with resolved tenant",
+        )
+
+    ws = await Workspace.find_one(Workspace.slug == target_slug)
+    if ws is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Workspace '{target_slug}' not found",
+        )
+    workspace_id = str(header_ws_id or ws.id)
+
+    user: User | None = None
+    membership: Membership | None = None
+
+    if payload.email:
+        email = payload.email.strip().lower()
+        user = await User.find_one(User.email == email)
+        if user is not None:
+            membership = await membership_repo.find_one(workspace_id, {"user_id": str(user.id)})
+    else:
+        role = payload.role or "owner"
+        membership = await membership_repo.find_one(workspace_id, {"role": role})
+        if membership is not None:
+            with suppress(Exception):
+                user = await User.get(PydanticObjectId(membership.user_id))
+
+    if user is None or membership is None or not user.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Matching seeded demo user not found in workspace",
+        )
+
+    await record_audit_event(
+        workspace_id=workspace_id,
+        actor_id=str(user.id),
+        action="auth.demo_login",
+        target_type="user",
+        target_id=str(user.id),
+        ip_address=request.client.host if request.client else None,
+        details={"role": membership.role, "workspace_slug": target_slug},
+    )
+    return await _issue_session_tokens(response, user=user, membership=membership)
+
+
+@router.post("/api/auth/refresh", response_model=AuthTokenOut, tags=["auth"])
 @router.post("/api/v1/auth/refresh", response_model=AuthTokenOut, tags=["auth"])
 async def refresh_session(
     response: Response,
@@ -429,9 +497,10 @@ async def logout(
 ) -> None:
     if refresh_token and clients.redis_client is not None:
         await clients.redis_client.delete(f"refresh:{hash_refresh_token(refresh_token)}")
-    response.delete_cookie(key="refresh_token", path="/api/v1/auth")
+    response.delete_cookie(key="refresh_token", path="/api")
 
 
+@router.get("/api/auth/me", response_model=MeOut, tags=["auth"])
 @router.get("/api/v1/auth/me", response_model=MeOut, tags=["auth"])
 async def get_me(auth: AuthContext = Depends(get_current_auth)) -> MeOut:
     user = await User.get(PydanticObjectId(auth.user_id))
@@ -534,6 +603,7 @@ async def accept_invite(
 # ---------------------------------------------------------------------------
 
 
+@router.get("/api/workspaces", response_model=list[WorkspaceOut], tags=["workspaces"])
 @router.get("/api/v1/workspaces", response_model=list[WorkspaceOut], tags=["workspaces"])
 async def list_workspaces() -> list[WorkspaceOut]:
     workspaces = await Workspace.find_all().sort("name").to_list()
@@ -548,6 +618,7 @@ async def get_workspace(slug: str) -> WorkspaceOut:
     return _ws_to_out(ws)
 
 
+@router.get("/api/members", response_model=list[MembershipOut], tags=["members"])
 @router.get("/api/v1/members", response_model=list[MembershipOut], tags=["members"])
 async def list_members(auth: AuthContext = Depends(get_current_auth)) -> list[MembershipOut]:
     members = await membership_repo.find_many(auth.workspace_id)
@@ -565,6 +636,7 @@ async def list_members(auth: AuthContext = Depends(get_current_auth)) -> list[Me
 # ---------------------------------------------------------------------------
 
 
+@router.get("/api/channels", response_model=list[ChannelOut], tags=["channels"])
 @router.get("/api/v1/channels", response_model=list[ChannelOut], tags=["channels"])
 async def list_channels(auth: AuthContext = Depends(get_current_auth)) -> list[ChannelOut]:
     memberships = await channel_member_repo.find_many(
@@ -729,6 +801,11 @@ async def join_channel(
     return _channel_member_to_out(cm)
 
 
+@router.post(
+    "/api/channels/{channel_id}/read",
+    response_model=ChannelMemberOut,
+    tags=["channels"],
+)
 @router.post(
     "/api/v1/channels/{channel_id}/read",
     response_model=ChannelMemberOut,
@@ -1073,6 +1150,11 @@ async def get_workspace_presence(
 
 
 @router.get(
+    "/api/channels/{channel_id}/messages",
+    response_model=CursorPageOut,
+    tags=["messages"],
+)
+@router.get(
     "/api/v1/channels/{channel_id}/messages",
     response_model=CursorPageOut,
     tags=["messages"],
@@ -1120,6 +1202,12 @@ async def list_messages(
     )
 
 
+@router.post(
+    "/api/channels/{channel_id}/messages",
+    response_model=MessageOut,
+    status_code=status.HTTP_201_CREATED,
+    tags=["messages"],
+)
 @router.post(
     "/api/v1/channels/{channel_id}/messages",
     response_model=MessageOut,

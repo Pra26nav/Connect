@@ -61,4 +61,55 @@ test.describe("Connect E2E & Accessibility", () => {
     // Ensure acme's private channel does not leak into globex sidebar
     await expect(page.getByRole("button", { name: /leadership/i })).toHaveCount(0);
   });
+
+  test("two tabs in same workspace exchange live WS messages while another workspace sees zero cross-tenant data", async ({
+    browser,
+  }) => {
+    const ctxAlice = await browser.newContext();
+    const ctxBob = await browser.newContext();
+    const ctxGlobex = await browser.newContext();
+
+    const tabAlice = await ctxAlice.newPage();
+    const tabBob = await ctxBob.newPage();
+    const tabGlobex = await ctxGlobex.newPage();
+
+    try {
+      // Tab 1: Alice in acme (#general)
+      await tabAlice.goto("/");
+      await tabAlice.getByRole("button", { name: /Demo Login \(Alice · acme\)/i }).click();
+      await expect(
+        tabAlice.getByText("Welcome to the Acme Corp workspace on Connect!")
+      ).toBeVisible();
+
+      // Tab 2: Bob in acme (#general)
+      await tabBob.goto("/");
+      await tabBob.getByRole("button", { name: /Bob \(Admin · acme\)/i }).click();
+      await expect(
+        tabBob.getByText("Welcome to the Acme Corp workspace on Connect!")
+      ).toBeVisible();
+      await expect(tabBob.getByText("Live")).toBeVisible();
+
+      // Tab 3: Bob in globex (#general)
+      await tabGlobex.goto("/");
+      await tabGlobex.getByRole("button", { name: /Bob \(Owner · globex\)/i }).click();
+      await expect(tabGlobex.getByText("Welcome to Globex Corporation!")).toBeVisible();
+
+      // Alice sends a message -> Bob's tab in acme receives it live without reload
+      const liveText = `Live cross-tab smoke ${Date.now()}`;
+      await tabAlice.locator("textarea.composer-textarea").fill(liveText);
+      await tabAlice.getByRole("button", { name: /^Send$/ }).click();
+
+      await expect(tabBob.locator("article.message-row", { hasText: liveText })).toBeVisible({
+        timeout: 10000,
+      });
+
+      // Globex tab must see zero acme messages or private channels
+      await expect(tabGlobex.getByText(liveText)).toHaveCount(0);
+      await expect(tabGlobex.getByRole("button", { name: /leadership/i })).toHaveCount(0);
+    } finally {
+      await ctxAlice.close();
+      await ctxBob.close();
+      await ctxGlobex.close();
+    }
+  });
 });

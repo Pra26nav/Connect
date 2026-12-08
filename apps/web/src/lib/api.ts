@@ -32,10 +32,11 @@ import type {
   WebhookDTO,
   WorkspaceDTO,
   WorkspaceMemberDTO,
+  WorkspaceRole,
   WorkspaceThemeDTO,
 } from "@connect/shared-types";
 
-const API_BASE = import.meta.env.VITE_API_URL ?? "http://localhost:8000";
+const API_BASE = import.meta.env.VITE_API_URL || "";
 
 export class ApiError extends Error {
   constructor(
@@ -98,6 +99,22 @@ export const apiClient = {
     request<AuthTokenResponse>("/api/v1/auth/login", {
       workspaceSlug,
       init: { method: "POST", body: JSON.stringify(payload) },
+    }),
+
+  demoLogin: (
+    workspaceSlug: string,
+    payload?: { workspace_slug?: string; email?: string; role?: WorkspaceRole }
+  ) =>
+    request<AuthTokenResponse>("/api/auth/demo-login", {
+      workspaceSlug,
+      init: {
+        method: "POST",
+        body: JSON.stringify({
+          workspace_slug: payload?.workspace_slug ?? workspaceSlug,
+          ...(payload?.email ? { email: payload.email } : {}),
+          ...(payload?.role ? { role: payload.role } : {}),
+        }),
+      },
     }),
 
   refresh: (workspaceSlug: string) =>

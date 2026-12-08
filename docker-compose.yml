@@ -183,8 +183,10 @@ services:
       context: .
       dockerfile: apps/web/Dockerfile
     environment:
-      VITE_API_URL: ${VITE_API_URL:-http://localhost:8000}
-      VITE_WS_URL: ${VITE_WS_URL:-ws://localhost:8000}
+      VITE_API_URL: ${VITE_API_URL:-}
+      VITE_WS_URL: ${VITE_WS_URL:-}
+      VITE_PROXY_TARGET: http://api:8000
+      VITE_PROXY_WS_TARGET: ws://api:8000
       CHOKIDAR_USEPOLLING: "true"
     ports:
       - "5173:5173"

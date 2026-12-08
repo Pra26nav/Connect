@@ -217,3 +217,11 @@ k6 run -e API_URL=http://localhost:8000 -e WS_URL=ws://localhost:8000 -e TARGET_
 ```
 
 `ws_load.js` enforces `ws_connect_success > 98%` and tracks `ws_fanout_latency_ms` with a `p(95) < 250ms` threshold.
+
+### Live Two-Tab & Cross-Tenant Smoke Checklist
+
+1. Start the stack and open `http://localhost:5173` in **Tab 1**; click **Demo Login (Alice · acme)** (`POST /api/auth/demo-login`).
+2. Open an incognito window / **Tab 2** at `http://localhost:5173`; click **Bob (Admin · acme)** (`#general`) and verify the WebSocket pill shows `Live`.
+3. Send a message from **Tab 1**: verify it transitions immediately from `Sending…` to confirmed and appears live in **Tab 2** via Redis Pub/Sub without reloading.
+4. Open **Tab 3** at `http://localhost:5173` (or `http://globex.localhost:5173`); click **Bob (Owner · globex)** and verify zero `acme` messages or `#leadership` channels appear (`test_demo_and_api_aliases.py` + `e2e/connect.spec.ts` automate this check).
+
