@@ -1,7 +1,9 @@
+from typing import Any
+
 from arq import create_pool
 from arq.connections import ArqRedis, RedisSettings
 from beanie import init_beanie
-from motor.motor_asyncio import AsyncIOMotorClient
+from pymongo import AsyncMongoClient as AsyncIOMotorClient
 from redis.asyncio import Redis
 
 from connect_api.config import Settings, get_settings
@@ -9,7 +11,7 @@ from connect_api.models import ALL_DOCUMENTS
 
 
 class DatabaseClients:
-    mongo_client: AsyncIOMotorClient | None = None
+    mongo_client: AsyncIOMotorClient[Any] | Any | None = None
     redis_client: Redis | None = None
     arq_pool: ArqRedis | None = None
 
@@ -40,5 +42,9 @@ async def close_db() -> None:
         await clients.redis_client.aclose()
         clients.redis_client = None
     if clients.mongo_client is not None:
-        clients.mongo_client.close()
+        aclose = getattr(clients.mongo_client, "aclose", None)
+        if callable(aclose):
+            await aclose()
+        else:
+            clients.mongo_client.close()
         clients.mongo_client = None

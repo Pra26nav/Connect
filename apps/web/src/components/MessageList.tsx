@@ -468,9 +468,12 @@ export function MessageList({
               message.author_id;
             const initials = authorName.slice(0, 2).toUpperCase();
             const presence = presenceByUser[message.author_id] ?? "offline";
-            const isSending = message.client_status === "sending";
-            const isQueued = message.client_status === "queued";
-            const isFailed = message.client_status === "failed";
+            const isSending =
+              message.client_status === "sending" || message.status === "sending";
+            const isQueued =
+              message.client_status === "queued" || message.status === "queued";
+            const isFailed =
+              message.client_status === "failed" || message.status === "failed";
             const isDeleted = Boolean(message.is_deleted);
             const isOwn = message.author_id === currentUserId;
             const canDelete =

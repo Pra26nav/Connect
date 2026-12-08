@@ -1,5 +1,5 @@
-import { useRef, useState, type KeyboardEvent } from "react";
 import type { ChannelDTO, PresenceStatus, WorkspaceMemberDTO } from "@connect/shared-types";
+import { useRovingTabIndex } from "../lib/a11y";
 
 interface SidebarProps {
   workspaceName: string;
@@ -40,33 +40,13 @@ export function Sidebar({
   );
   const orderedNavChannels = [...regularChannels, ...dmChannels];
 
-  const [focusedIndex, setFocusedIndex] = useState<number>(0);
-  const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
-
   const activeIdx = orderedNavChannels.findIndex((c) => c.id === activeChannelId);
-  const currentTabIndexTarget = activeIdx >= 0 ? activeIdx : focusedIndex;
-
-  const handleListKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    const count = orderedNavChannels.length;
-    if (count === 0) return;
-
-    let nextIdx: number | null = null;
-    if (event.key === "ArrowDown") {
-      nextIdx = (currentTabIndexTarget + 1) % count;
-    } else if (event.key === "ArrowUp") {
-      nextIdx = (currentTabIndexTarget - 1 + count) % count;
-    } else if (event.key === "Home") {
-      nextIdx = 0;
-    } else if (event.key === "End") {
-      nextIdx = count - 1;
-    }
-
-    if (nextIdx !== null) {
-      event.preventDefault();
-      setFocusedIndex(nextIdx);
-      itemRefs.current[nextIdx]?.focus();
-    }
-  };
+  const {
+    targetIndex: currentTabIndexTarget,
+    setFocusedIndex,
+    itemRefs,
+    handleKeyDown: handleListKeyDown,
+  } = useRovingTabIndex<HTMLButtonElement>(orderedNavChannels.length, activeIdx);
 
   const renderChannelButton = (ch: ChannelDTO, navIdx: number) => {
     const isActive = ch.id === activeChannelId;

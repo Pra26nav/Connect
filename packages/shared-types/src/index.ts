@@ -103,6 +103,8 @@ export interface PollDataDTO {
   closed: boolean;
 }
 
+export type MessageStatus = "sending" | "sent" | "failed" | "queued";
+
 export interface MessageDTO {
   id: string;
   workspace_id: string;
@@ -110,6 +112,7 @@ export interface MessageDTO {
   seq: number;
   author_id: string;
   text: string;
+  status?: MessageStatus;
   client_msg_id?: string | null;
   thread_root_id?: string | null;
   reply_count: number;
@@ -525,8 +528,25 @@ export type ServerWSFrame =
       unfurls: LinkUnfurlDTO[];
     }
   | { type: "channel.created"; workspace_id: string; channel: ChannelDTO }
+  | {
+      type: "channel.unread";
+      workspace_id: string;
+      channel_id: string;
+      last_seq: number;
+      unread_count?: number;
+    }
   | { type: "typing.start"; workspace_id: string; channel_id: string; user_id: string }
   | { type: "typing.stop"; workspace_id: string; channel_id: string; user_id: string }
   | { type: "presence.update"; workspace_id: string; user_id: string; status: PresenceStatus }
   | { type: "workspace.theme_updated"; workspace_id: string; theme: WorkspaceThemeDTO }
   | { type: "ws.error"; message: string; code?: string; channel_id?: string };
+
+/* --- Canonical Domain Type Aliases --- */
+export type Workspace = WorkspaceDTO;
+export type Member = WorkspaceMemberDTO;
+export type Channel = ChannelDTO;
+export type Attachment = MessageAttachmentDTO;
+export type Message = MessageDTO;
+export type ClientWSEvent = ClientWSFrame;
+export type ServerWSEvent = ServerWSFrame;
+export type WebSocketEvent = ClientWSEvent | ServerWSEvent;

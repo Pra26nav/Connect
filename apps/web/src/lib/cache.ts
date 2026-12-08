@@ -93,6 +93,7 @@ export function updateOptimisticStatus(
         item.client_msg_id === clientMsgId
           ? {
               ...item,
+              status,
               client_status: status,
               error_message: options?.errorMessage,
             }
@@ -134,6 +135,7 @@ export function applyConfirmedMessageToCache(
 ): void {
   const confirmed: ClientMessage = {
     ...incoming,
+    status: "sent",
     client_status: "sent",
     error_message: undefined,
   };
@@ -302,4 +304,29 @@ export function applyUnfurlsUpdatedToCache(
   mapAcrossChannelAndThread(queryClient, workspaceSlug, channelId, (m) =>
     m.id === messageId ? { ...m, unfurls } : m
   );
+}
+
+export function applyChannelUnreadToCache(
+  queryClient: QueryClient,
+  workspaceSlug: string,
+  channelId: string,
+  lastSeq: number,
+  unreadCount?: number
+): void {
+  queryClient.setQueryData<ChannelDTO[]>(channelsQueryKey(workspaceSlug), (prev) => {
+    if (!prev) return prev;
+    return prev.map((ch) => {
+      if (ch.id !== channelId) return ch;
+      const nextLastSeq = Math.max(ch.last_seq, lastSeq);
+      const computedUnread =
+        unreadCount !== undefined
+          ? unreadCount
+          : Math.max(0, nextLastSeq - (ch.last_read_seq ?? 0));
+      return {
+        ...ch,
+        last_seq: nextLastSeq,
+        unread_count: computedUnread,
+      };
+    });
+  });
 }

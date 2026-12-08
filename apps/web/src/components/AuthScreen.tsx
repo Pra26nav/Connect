@@ -16,6 +16,9 @@ const DEMO_ACCOUNTS = [
   { label: "Carol (Member · acme)", slug: "acme", email: "carol@connect.local", password: "password123!" },
   { label: "Dave (Guest · acme)", slug: "acme", email: "dave@connect.local", password: "password123!" },
   { label: "Bob (Owner · globex)", slug: "globex", email: "bob@connect.local", password: "password123!" },
+  { label: "Carol (Admin · globex)", slug: "globex", email: "carol@connect.local", password: "password123!" },
+  { label: "Alice (Member · globex)", slug: "globex", email: "alice@connect.local", password: "password123!" },
+  { label: "Dave (Guest · globex)", slug: "globex", email: "dave@connect.local", password: "password123!" },
 ] as const;
 
 export function AuthScreen({
