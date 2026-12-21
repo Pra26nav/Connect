@@ -74,10 +74,13 @@ async def upsert_channel(
     is_private: bool,
     member_ids: list[str],
     created_by: str,
+    channel_type: str = "public",
+    dm_participant_ids: list[str] | None = None,
 ) -> Channel:
     existing = await channel_repo.find_one(workspace_id, {"slug": slug})
     if existing is not None:
         return existing
+    resolved_type = "private" if (is_private and channel_type == "public") else channel_type
     channel = await channel_repo.insert(
         workspace_id,
         Channel(
@@ -85,8 +88,9 @@ async def upsert_channel(
             name=name,
             slug=slug,
             topic=topic,
-            channel_type="private" if is_private else "public",
-            is_private=is_private,
+            channel_type=resolved_type,  # type: ignore[arg-type]
+            is_private=is_private or resolved_type in {"private", "dm", "group_dm"},
+            dm_participant_ids=dm_participant_ids or [],
             created_by=created_by,
         ),
     )
@@ -247,6 +251,34 @@ async def seed() -> None:
             created_by=str(bob.id),
         )
 
+        acme_dm = await upsert_channel(
+            channel_repo,
+            cm_repo,
+            acme_id,
+            name="alice, bob",
+            slug="dm-alice-bob",
+            topic="Direct message",
+            is_private=True,
+            member_ids=[str(alice.id), str(bob.id)],
+            created_by=str(alice.id),
+            channel_type="dm",
+            dm_participant_ids=[str(alice.id), str(bob.id)],
+        )
+
+        globex_dm = await upsert_channel(
+            channel_repo,
+            cm_repo,
+            globex_id,
+            name="bob, carol",
+            slug="dm-bob-carol",
+            topic="Direct message",
+            is_private=True,
+            member_ids=[str(bob.id), str(carol.id)],
+            created_by=str(bob.id),
+            channel_type="dm",
+            dm_participant_ids=[str(bob.id), str(carol.id)],
+        )
+
         if await message_repo.count(acme_id, {"channel_id": str(acme_general.id)}) == 0:
             welcome = await append_seed_message(
                 channel_repo,
@@ -312,6 +344,26 @@ async def seed() -> None:
                 globex_scorpio,
                 str(carol.id),
                 "Project Scorpio milestone 1 kickoff notes posted.",
+            )
+
+        if await message_repo.count(acme_id, {"channel_id": str(acme_dm.id)}) == 0:
+            await append_seed_message(
+                channel_repo,
+                message_repo,
+                acme_id,
+                acme_dm,
+                str(bob.id),
+                "Hey Alice, ready for the Acme architecture review?",
+            )
+
+        if await message_repo.count(globex_id, {"channel_id": str(globex_dm.id)}) == 0:
+            await append_seed_message(
+                channel_repo,
+                message_repo,
+                globex_id,
+                globex_dm,
+                str(carol.id),
+                "Hey Bob, Globex staging cluster is green.",
             )
 
         logger.info("Seed completed successfully.")

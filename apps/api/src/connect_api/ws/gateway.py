@@ -301,7 +301,7 @@ async def websocket_gateway(websocket: WebSocket) -> None:
                         }
                     )
 
-            elif frame_type == "channel.catchup":
+            elif frame_type in {"channel.catchup", "resume"}:
                 channel_id = frame.get("channel_id")
                 last_seq = frame.get("last_seq")
                 if (

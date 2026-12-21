@@ -15,5 +15,9 @@ __pycache__/
 # Env & local data
 .env
 .env.local
+.data/
+dev-dist/
+playwright-report/
+test-results/
 .DS_Store
 Thumbs.db

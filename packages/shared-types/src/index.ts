@@ -465,6 +465,7 @@ export type ClientWSFrame =
   | { type: "channel.subscribe"; channel_id: string; last_seq?: number }
   | { type: "channel.unsubscribe"; channel_id: string }
   | { type: "channel.catchup"; channel_id: string; last_seq: number }
+  | { type: "resume"; channel_id: string; last_seq: number }
   | {
       type: "message.send";
       channel_id: string;
