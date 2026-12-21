@@ -1,7 +1,9 @@
 import asyncio
 import logging
 
-from connect_api.config import get_settings
+import boto3
+from botocore.config import Config
+from connect_api.config import Settings, get_settings
 from connect_api.db import close_db, init_db
 from connect_api.models import (
     Channel,
@@ -152,8 +154,28 @@ async def append_seed_message(
     return msg
 
 
+def ensure_minio_bucket_best_effort(settings: Settings) -> None:
+    """Create the default MinIO bucket if MinIO is reachable without blocking offline dev."""
+    try:
+        s3 = boto3.client(
+            "s3",
+            endpoint_url=settings.minio_endpoint,
+            aws_access_key_id=settings.minio_access_key,
+            aws_secret_access_key=settings.minio_secret_key,
+            region_name=settings.minio_region,
+            config=Config(signature_version="s3v4", connect_timeout=2, read_timeout=2),
+        )
+        existing = {b.get("Name") for b in s3.list_buckets().get("Buckets", [])}
+        if settings.minio_bucket not in existing:
+            s3.create_bucket(Bucket=settings.minio_bucket)
+            logger.info("Created MinIO bucket: %s", settings.minio_bucket)
+    except Exception as exc:
+        logger.info("Skipping MinIO bucket init (MinIO unavailable): %s", exc)
+
+
 async def seed() -> None:
     settings = get_settings()
+    ensure_minio_bucket_best_effort(settings)
     await init_db(settings)
 
     membership_repo = TenantScopedRepository(Membership)
