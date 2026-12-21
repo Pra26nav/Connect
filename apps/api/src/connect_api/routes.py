@@ -298,6 +298,12 @@ async def health_check() -> HealthOut:
 
 
 @router.post(
+    "/api/auth/register",
+    response_model=UserOut,
+    status_code=status.HTTP_201_CREATED,
+    tags=["auth"],
+)
+@router.post(
     "/api/v1/auth/register",
     response_model=UserOut,
     status_code=status.HTTP_201_CREATED,
@@ -332,6 +338,7 @@ async def register_user(request: Request, payload: RegisterRequest) -> UserOut:
     return _user_to_out(user)
 
 
+@router.post("/api/auth/login", response_model=AuthTokenOut, tags=["auth"])
 @router.post("/api/v1/auth/login", response_model=AuthTokenOut, tags=["auth"])
 async def login(
     request: Request,
@@ -490,6 +497,7 @@ async def refresh_session(
     return await _issue_session_tokens(response, user=user, membership=membership)
 
 
+@router.post("/api/auth/logout", status_code=status.HTTP_204_NO_CONTENT, tags=["auth"])
 @router.post("/api/v1/auth/logout", status_code=status.HTTP_204_NO_CONTENT, tags=["auth"])
 async def logout(
     response: Response,
@@ -539,6 +547,12 @@ async def _consume_invite(workspace_id: str, code: str, user_id: str) -> Members
 
 
 @router.post(
+    "/api/invites",
+    response_model=InviteOut,
+    status_code=status.HTTP_201_CREATED,
+    tags=["invites"],
+)
+@router.post(
     "/api/v1/invites",
     response_model=InviteOut,
     status_code=status.HTTP_201_CREATED,
@@ -585,6 +599,7 @@ async def create_invite(
     )
 
 
+@router.post("/api/invites/{code}/accept", response_model=MembershipOut, tags=["invites"])
 @router.post("/api/v1/invites/{code}/accept", response_model=MembershipOut, tags=["invites"])
 async def accept_invite(
     code: str,

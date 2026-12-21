@@ -441,3 +441,68 @@ async def test_auth_refresh_invites_rbac_unreads_and_cursor_pagination(
     assert [m["seq"] for m in p3["items"]] == [1]
     assert p3["has_more"] is False
     assert p3["next_cursor"] is None
+
+
+@pytest.mark.asyncio
+async def test_demo_login_and_tier1_api_endpoints_isolation(
+    isolated_app: httpx.AsyncClient,
+) -> None:
+    seeded = await _seed_workspaces_and_users()
+    ws1: Workspace = seeded["ws1"]  # type: ignore[assignment]
+
+    demo_a = await isolated_app.post(
+        "/api/auth/demo-login",
+        headers={"X-Workspace-Slug": "acme"},
+        json={"email": "alice@acme.test", "workspace_slug": "acme"},
+    )
+    assert demo_a.status_code == 200
+    assert "refresh_token" in demo_a.cookies
+    token_a = demo_a.json()["access_token"]
+    assert decode_access_token(token_a).workspace_id == str(ws1.id)
+
+    ws_list = await isolated_app.get("/api/workspaces")
+    assert ws_list.status_code == 200
+    assert {w["slug"] for w in ws_list.json()} == {"acme", "globex"}
+
+    demo_b = await isolated_app.post(
+        "/api/auth/demo-login",
+        json={"email": "bob@globex.test", "workspace_slug": "globex"},
+    )
+    assert demo_b.status_code == 200
+    token_b = demo_b.json()["access_token"]
+
+    ch_b = await isolated_app.post(
+        "/api/v1/channels",
+        headers={"X-Workspace-Slug": "globex", "Authorization": f"Bearer {token_b}"},
+        json={"name": "globex-only", "channel_type": "public"},
+    )
+    assert ch_b.status_code == 201
+    ch_b_id = ch_b.json()["id"]
+
+    # Acme cannot list, read, write, or mark-read on Globex channel via /api/* endpoints
+    assert (
+        await isolated_app.get(
+            "/api/channels",
+            headers={"X-Workspace-Slug": "acme", "Authorization": f"Bearer {token_a}"},
+        )
+    ).json() == []
+    assert (
+        await isolated_app.get(
+            f"/api/channels/{ch_b_id}/messages",
+            headers={"X-Workspace-Slug": "acme", "Authorization": f"Bearer {token_a}"},
+        )
+    ).status_code == 404
+    assert (
+        await isolated_app.post(
+            f"/api/channels/{ch_b_id}/messages",
+            headers={"X-Workspace-Slug": "acme", "Authorization": f"Bearer {token_a}"},
+            json={"text": "cross-tenant blocked", "client_msg_id": "cross-1"},
+        )
+    ).status_code == 404
+    assert (
+        await isolated_app.post(
+            f"/api/channels/{ch_b_id}/read",
+            headers={"X-Workspace-Slug": "acme", "Authorization": f"Bearer {token_a}"},
+            json={"last_read_seq": 1},
+        )
+    ).status_code == 404

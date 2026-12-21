@@ -286,6 +286,17 @@ def test_ws_dynamic_pubsub_idempotency_and_catchup_replay(ws_client: TestClient)
         assert done["replayed_count"] == 2
         assert done["last_seq"] == 3
 
+        # Explicit resume frame with last_seq=2 replays seq 3
+        ws_reconnected.send_json({"type": "resume", "channel_id": ch1_id, "last_seq": 2})
+        resumed = ws_reconnected.receive_json()
+        resume_done = ws_reconnected.receive_json()
+        assert resumed["type"] == "message.created"
+        assert resumed["replayed"] is True
+        assert resumed["message"]["seq"] == 3
+        assert resume_done["type"] == "channel.catchup_complete"
+        assert resume_done["replayed_count"] == 1
+        assert resume_done["last_seq"] == 3
+
 
 def test_ws_tenant_isolation_blocks_cross_workspace_subscribe_and_events(
     ws_client: TestClient,
