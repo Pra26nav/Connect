@@ -1,8 +1,24 @@
-import { defineConfig } from "vite";
+import { defineConfig, loadEnv } from "vite";
 import react from "@vitejs/plugin-react";
 import { VitePWA } from "vite-plugin-pwa";
 
-export default defineConfig({
+export default defineConfig(({ mode }) => {
+  const rootEnv = loadEnv(mode, "../../", "");
+  const localEnv = loadEnv(mode, ".", "");
+  const apiPort =
+    process.env.VITE_API_PORT || localEnv.VITE_API_PORT || rootEnv.VITE_API_PORT || "8001";
+  const httpTarget =
+    process.env.VITE_PROXY_TARGET ||
+    localEnv.VITE_PROXY_TARGET ||
+    rootEnv.VITE_PROXY_TARGET ||
+    `http://127.0.0.1:${apiPort}`;
+  const wsTarget =
+    process.env.VITE_PROXY_WS_TARGET ||
+    localEnv.VITE_PROXY_WS_TARGET ||
+    rootEnv.VITE_PROXY_WS_TARGET ||
+    `ws://127.0.0.1:${apiPort}`;
+
+  return {
   plugins: [
     react(),
     VitePWA({
@@ -32,7 +48,10 @@ export default defineConfig({
           {
             urlPattern: ({ url, request }) =>
               request.method === "GET" &&
-              (url.pathname.startsWith("/api/v1/workspaces") ||
+              (url.pathname.startsWith("/api/workspaces") ||
+                url.pathname.startsWith("/api/channels") ||
+                url.pathname.startsWith("/api/members") ||
+                url.pathname.startsWith("/api/v1/workspaces") ||
                 url.pathname.startsWith("/api/v1/channels") ||
                 url.pathname.startsWith("/api/v1/members") ||
                 url.pathname.startsWith("/api/workspace/theme")),
@@ -61,18 +80,19 @@ export default defineConfig({
     },
     proxy: {
       "/api": {
-        target: process.env.VITE_PROXY_TARGET ?? "http://127.0.0.1:8000",
+        target: httpTarget,
         changeOrigin: false,
       },
       "/ws": {
-        target: process.env.VITE_PROXY_WS_TARGET ?? "ws://127.0.0.1:8000",
+        target: wsTarget,
         ws: true,
         changeOrigin: false,
       },
       "/health": {
-        target: process.env.VITE_PROXY_TARGET ?? "http://127.0.0.1:8000",
+        target: httpTarget,
         changeOrigin: false,
       },
     },
   },
+  };
 });
