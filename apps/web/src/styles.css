@@ -2894,3 +2894,189 @@ body,
     grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
   }
 }
+
+/* ==========================================================================
+   Per-Channel Collaborative Canvas Drawer
+   ========================================================================== */
+
+.canvas-header-btn.is-active {
+  background: var(--color-brand-accent);
+  border-color: var(--color-brand-accent);
+  color: var(--color-text-inverse);
+}
+
+.canvas-drawer {
+  display: flex;
+  flex-direction: column;
+  border-left: 1px solid var(--color-border-default);
+  background: var(--color-bg-surface);
+  height: 100vh;
+  min-width: 0;
+}
+
+.canvas-header-title {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.canvas-drawer-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: var(--space-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.canvas-conflict-banner {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border-radius: var(--radius-md);
+  background: var(--color-status-warning-bg);
+  border: 1px solid var(--color-status-warning);
+  color: var(--color-text-primary);
+  font-size: var(--text-xs);
+}
+
+.canvas-conflict-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.canvas-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.canvas-blocks-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.canvas-block-card {
+  border: 1px solid var(--color-border-default);
+  border-radius: var(--radius-md);
+  background: var(--color-bg-elevated);
+  padding: var(--space-3);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.canvas-block-card.is-editing {
+  border-color: var(--color-border-focus);
+  box-shadow: var(--shadow-focus);
+}
+
+.canvas-block-card.is-locked-other {
+  border-color: var(--color-status-warning);
+  opacity: 0.92;
+}
+
+.canvas-block-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.canvas-block-kind {
+  font-size: var(--text-xs);
+  font-weight: var(--font-bold);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--color-text-muted);
+}
+
+.canvas-lock-badge {
+  font-size: var(--text-xs);
+  font-weight: var(--font-semibold);
+  padding: 1px var(--space-2);
+  border-radius: var(--radius-full);
+  background: var(--color-status-warning-bg);
+  color: var(--color-text-primary);
+}
+
+.canvas-block-actions {
+  margin-left: auto;
+  display: flex;
+  gap: var(--space-2);
+}
+
+.canvas-block-markdown {
+  font-size: var(--text-sm);
+  line-height: var(--leading-relaxed);
+}
+
+.canvas-checklist-title {
+  font-size: var(--text-sm);
+  font-weight: var(--font-bold);
+  margin-bottom: var(--space-2);
+}
+
+.canvas-checklist-items {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.canvas-checklist-label {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+
+.canvas-checklist-label .is-checked {
+  text-decoration: line-through;
+  color: var(--color-text-muted);
+}
+
+.canvas-block-editor,
+.canvas-checklist-editor {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.canvas-editor-textarea {
+  width: 100%;
+  resize: vertical;
+  font-family: inherit;
+}
+
+.canvas-checklist-edit-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.canvas-checklist-edit-row .field-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.canvas-editor-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-2);
+}
+
+@media (max-width: 768px) {
+  .canvas-drawer {
+    position: fixed;
+    inset: 0 0 56px 0;
+    z-index: var(--z-modal);
+    height: auto;
+  }
+}

@@ -1,6 +1,8 @@
+from __future__ import annotations
+
 import asyncio
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
@@ -13,7 +15,9 @@ from connect_api.schemas import (
     CanvasChecklistItemOut,
     CanvasOut,
 )
-from connect_api.ws.pubsub import PubSubRoomManager
+
+if TYPE_CHECKING:
+    from connect_api.ws.pubsub import PubSubRoomManager
 
 canvas_repo = TenantScopedRepository(ChannelCanvas)
 _canvas_locks: dict[tuple[str, str], asyncio.Lock] = {}
@@ -34,7 +38,11 @@ def _ensure_utc(dt: datetime | None) -> datetime | None:
     return dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt
 
 
-def _is_lock_active(lock_owner: str | None, lock_expires_at: datetime | None, now: datetime) -> bool:
+def _is_lock_active(
+    lock_owner: str | None,
+    lock_expires_at: datetime | None,
+    now: datetime,
+) -> bool:
     if not lock_owner or lock_expires_at is None:
         return False
     exp = _ensure_utc(lock_expires_at)
@@ -122,7 +130,10 @@ def _starter_blocks(channel_name: str, now: datetime) -> list[CanvasBlock]:
         CanvasBlock(
             id="blk-overview",
             type="markdown",
-            content=f"**#{channel_name} Notes**\nCapture channel decisions, links, and context here.",
+            content=(
+                f"**#{channel_name} Notes**\n"
+                "Capture channel decisions, links, and context here."
+            ),
             items=[],
             updated_at=now,
         ),
@@ -312,7 +323,8 @@ async def update_channel_canvas(
             latest = await _load_or_create_doc(workspace_id, channel_id, channel_name)
             raise CanvasConflictError(
                 "VERSION_CONFLICT",
-                f"Canvas version mismatch: expected v{expected_version}, latest is v{latest.version}",
+                f"Canvas version mismatch: expected v{expected_version}, "
+                f"latest is v{latest.version}",
                 canvas_to_out(latest, now),
             )
 

@@ -220,7 +220,7 @@ export function AdminAnalyticsModal({
         </button>
       </div>
 
-      {tab === "analytics" ? (
+      {tab === "analytics" && (
         <div className="admin-analytics-body">
           <div className="admin-toolbar">
             <span className="admin-section-sub">Activity window</span>
@@ -488,7 +488,9 @@ export function AdminAnalyticsModal({
             )
           )}
         </div>
-      ) : (
+      )}
+
+      {tab === "theme" && (
         <form className="modal-form" onSubmit={handleSaveTheme}>
           <p className="auth-subtitle">
             Preview changes live on <code>:root</code> without React re-renders, then save for all

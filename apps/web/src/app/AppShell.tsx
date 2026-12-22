@@ -41,6 +41,7 @@ import { useAppStore, type ThemeMode } from "../stores/appStore";
 import { AdminAnalyticsModal } from "../components/AdminAnalyticsModal";
 import { AskWorkspaceDrawer, type AiDrawerMode } from "../components/AskWorkspaceDrawer";
 import { AuthScreen } from "../components/AuthScreen";
+import { CanvasDrawer } from "../components/CanvasDrawer";
 import { CommandPalette } from "../components/CommandPalette";
 import { CreateChannelModal } from "../components/CreateChannelModal";
 import { ErrorBoundary } from "../components/ErrorBoundary";
@@ -100,6 +101,7 @@ export function AppShell() {
   const [adminModalOpen, setAdminModalOpen] = useState(false);
   const [scheduledModalOpen, setScheduledModalOpen] = useState(false);
   const [aiDrawerMode, setAiDrawerMode] = useState<AiDrawerMode>("closed");
+  const [canvasOpen, setCanvasOpen] = useState(false);
   const [isOnline, setIsOnline] = useState<boolean>(
     typeof navigator !== "undefined" ? navigator.onLine : true
   );
@@ -141,6 +143,8 @@ export function AppShell() {
     () => {
       if (editingMessageId) {
         setEditingMessageId(null);
+      } else if (canvasOpen) {
+        setCanvasOpen(false);
       } else if (aiDrawerMode !== "closed") {
         setAiDrawerMode("closed");
       } else if (activeThreadRootId) {
@@ -151,7 +155,7 @@ export function AppShell() {
     Boolean(
       !anyModalOpen &&
         !isMobileDrawerOpen &&
-        (editingMessageId || aiDrawerMode !== "closed" || activeThreadRootId)
+        (editingMessageId || canvasOpen || aiDrawerMode !== "closed" || activeThreadRootId)
     )
   );
 
@@ -914,7 +918,7 @@ export function AppShell() {
   return (
     <div
       className={`app-shell ${isSidebarOpen ? "sidebar-open" : "sidebar-collapsed"} ${
-        activeThreadRootId || aiDrawerMode !== "closed" ? "thread-open" : ""
+        activeThreadRootId || aiDrawerMode !== "closed" || canvasOpen ? "thread-open" : ""
       } ${isMobileDrawerOpen ? "mobile-drawer-open" : ""}`}
     >
       <a href="#main-content" className="skip-link">
@@ -1058,6 +1062,7 @@ export function AppShell() {
                 className="btn-secondary"
                 onClick={() => {
                   setActiveThreadRootId(null);
+                  setCanvasOpen(false);
                   setAiDrawerMode((prev) => (prev === "catchup" ? "closed" : "catchup"));
                 }}
                 title="Summarize unread messages in this channel"
@@ -1070,12 +1075,29 @@ export function AppShell() {
               className="btn-secondary"
               onClick={() => {
                 setActiveThreadRootId(null);
+                setCanvasOpen(false);
                 setAiDrawerMode((prev) => (prev === "ask" ? "closed" : "ask"));
               }}
               title="Ask AI across workspace channels"
             >
               ✨ Ask Workspace
             </button>
+            {activeChannelId && (
+              <button
+                type="button"
+                className={`btn-secondary canvas-header-btn ${canvasOpen ? "is-active" : ""}`}
+                aria-label="Channel canvas"
+                aria-pressed={canvasOpen}
+                onClick={() => {
+                  setActiveThreadRootId(null);
+                  setAiDrawerMode("closed");
+                  setCanvasOpen((prev) => !prev);
+                }}
+                title="Toggle collaborative channel canvas"
+              >
+                📝 Canvas
+              </button>
+            )}
             <button
               type="button"
               className="btn-secondary"
@@ -1228,6 +1250,7 @@ export function AppShell() {
             }}
             onOpenThread={(messageId) => {
               setAiDrawerMode("closed");
+              setCanvasOpen(false);
               setActiveThreadRootId(messageId);
             }}
             onToggleReaction={(messageId, emoji) => void handleToggleReaction(messageId, emoji)}
@@ -1362,6 +1385,21 @@ export function AppShell() {
             activeChannelName={activeChannel?.name}
             onModeChange={(next) => setAiDrawerMode(next)}
             onJumpToChannel={(channelId) => setActiveChannelId(channelId)}
+          />
+        </ErrorBoundary>
+      )}
+
+      {canvasOpen && activeChannelId && (
+        <ErrorBoundary fallbackTitle="Channel canvas error">
+          <CanvasDrawer
+            open={canvasOpen}
+            workspaceSlug={workspaceSlug}
+            accessToken={accessToken}
+            channelId={activeChannelId}
+            channelName={activeChannel?.name}
+            currentUserId={currentUser.id}
+            membersByUserId={membersByUserId}
+            onClose={() => setCanvasOpen(false)}
           />
         </ErrorBoundary>
       )}

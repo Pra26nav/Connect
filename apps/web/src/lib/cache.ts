@@ -1,5 +1,5 @@
 import type { QueryClient } from "@tanstack/react-query";
-import type { ChannelDTO, LinkUnfurlDTO, MessageDTO } from "@connect/shared-types";
+import type { CanvasDTO, ChannelDTO, LinkUnfurlDTO, MessageDTO } from "@connect/shared-types";
 
 export type OptimisticStatus = "sending" | "queued" | "sent" | "failed";
 
@@ -25,6 +25,72 @@ export const threadQueryKey = (
   channelId: string | null,
   threadRootId: string | null
 ) => ["thread", workspaceSlug, channelId, threadRootId] as const;
+
+export const canvasQueryKey = (workspaceSlug: string | null, channelId: string | null) =>
+  ["canvas", workspaceSlug, channelId] as const;
+
+export function applyCanvasUpdatedToCache(
+  queryClient: QueryClient,
+  workspaceSlug: string,
+  canvas: CanvasDTO
+): void {
+  queryClient.setQueryData<CanvasDTO>(canvasQueryKey(workspaceSlug, canvas.channel_id), canvas);
+}
+
+export function applyCanvasLockAcquiredToCache(
+  queryClient: QueryClient,
+  workspaceSlug: string,
+  channelId: string,
+  payload: { block_id?: string | null; lock_owner: string; lock_expires_at: string }
+): void {
+  queryClient.setQueryData<CanvasDTO>(canvasQueryKey(workspaceSlug, channelId), (prev) => {
+    if (!prev) return prev;
+    return {
+      ...prev,
+      lock_owner: payload.lock_owner,
+      lock_expires_at: payload.lock_expires_at,
+      blocks: payload.block_id
+        ? prev.blocks.map((b) =>
+            b.id === payload.block_id
+              ? {
+                  ...b,
+                  lock_owner: payload.lock_owner,
+                  lock_expires_at: payload.lock_expires_at,
+                }
+              : b
+          )
+        : prev.blocks,
+    };
+  });
+}
+
+export function applyCanvasLockReleasedToCache(
+  queryClient: QueryClient,
+  workspaceSlug: string,
+  channelId: string,
+  payload: { block_id?: string | null; released_by: string }
+): void {
+  queryClient.setQueryData<CanvasDTO>(canvasQueryKey(workspaceSlug, channelId), (prev) => {
+    if (!prev) return prev;
+    const nextBlocks = prev.blocks.map((b) => {
+      if (payload.block_id) {
+        return b.id === payload.block_id
+          ? { ...b, lock_owner: null, lock_expires_at: null }
+          : b;
+      }
+      return b.lock_owner === payload.released_by
+        ? { ...b, lock_owner: null, lock_expires_at: null }
+        : b;
+    });
+    const remainingLocked = nextBlocks.find((b) => Boolean(b.lock_owner));
+    return {
+      ...prev,
+      blocks: nextBlocks,
+      lock_owner: remainingLocked?.lock_owner ?? null,
+      lock_expires_at: remainingLocked?.lock_expires_at ?? null,
+    };
+  });
+}
 
 function mergeChronologicalMessage(
   existing: ClientMessage[],

@@ -2,6 +2,9 @@ import { useEffect, useRef } from "react";
 import type { QueryClient } from "@tanstack/react-query";
 import type { ClientWSFrame, ServerWSFrame } from "@connect/shared-types";
 import {
+  applyCanvasLockAcquiredToCache,
+  applyCanvasLockReleasedToCache,
+  applyCanvasUpdatedToCache,
   applyChannelUnreadToCache,
   applyConfirmedMessageToCache,
   applyReactionUpdatedToCache,
@@ -386,6 +389,22 @@ export function useRealtimeSync(
               setActiveHuddleChannelId(null);
             }
           }
+        } else if (frame.type === "canvas.updated") {
+          applyCanvasUpdatedToCache(queryClient, ctx.workspaceSlug, frame.canvas);
+        } else if (frame.type === "canvas.lock.acquired") {
+          applyCanvasLockAcquiredToCache(
+            queryClient,
+            ctx.workspaceSlug,
+            frame.channel_id,
+            frame
+          );
+        } else if (frame.type === "canvas.lock.released") {
+          applyCanvasLockReleasedToCache(
+            queryClient,
+            ctx.workspaceSlug,
+            frame.channel_id,
+            frame
+          );
         }
       },
     });

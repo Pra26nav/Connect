@@ -2,6 +2,8 @@ import type {
   AdminAnalyticsResponse,
   ApiKeyDTO,
   AuthTokenResponse,
+  CanvasDTO,
+  CanvasLockRequest,
   ChannelDTO,
   ChannelMemberDTO,
   CreateApiKeyRequest,
@@ -30,6 +32,7 @@ import type {
   SearchResponse,
   SlashCommandRequest,
   SlashCommandResponse,
+  UpdateCanvasRequest,
   WebhookDTO,
   WorkspaceDTO,
   WorkspaceMemberDTO,
@@ -42,7 +45,9 @@ const API_BASE = import.meta.env.VITE_API_URL || "";
 export class ApiError extends Error {
   constructor(
     public status: number,
-    message: string
+    message: string,
+    public code?: string,
+    public data?: unknown
   ) {
     super(message);
     this.name = "ApiError";
@@ -71,14 +76,18 @@ async function request<T>(
 
   if (!res.ok) {
     let detail = `Request failed (${res.status})`;
+    let code: string | undefined;
+    let data: unknown;
     try {
-      const parsed = (await res.json()) as { detail?: string };
+      const parsed = (await res.json()) as { detail?: string; code?: string };
+      data = parsed;
       if (parsed.detail) detail = parsed.detail;
+      if (parsed.code) code = parsed.code;
     } catch {
       const text = await res.text().catch(() => "");
       if (text) detail = text;
     }
-    throw new ApiError(res.status, detail);
+    throw new ApiError(res.status, detail, code, data);
   }
 
   if (res.status === 204) {
@@ -583,4 +592,51 @@ export const apiClient = {
       workspaceSlug,
       accessToken,
     }),
+
+  getCanvas: (workspaceSlug: string, accessToken: string, channelId: string) =>
+    request<CanvasDTO>(`/api/v1/channels/${channelId}/canvas`, {
+      workspaceSlug,
+      accessToken,
+    }),
+
+  updateCanvas: (
+    workspaceSlug: string,
+    accessToken: string,
+    channelId: string,
+    payload: UpdateCanvasRequest
+  ) =>
+    request<CanvasDTO>(`/api/v1/channels/${channelId}/canvas`, {
+      workspaceSlug,
+      accessToken,
+      init: { method: "PUT", body: JSON.stringify(payload) },
+    }),
+
+  acquireCanvasLock: (
+    workspaceSlug: string,
+    accessToken: string,
+    channelId: string,
+    payload: CanvasLockRequest = {}
+  ) =>
+    request<CanvasDTO>(`/api/v1/channels/${channelId}/canvas/lock`, {
+      workspaceSlug,
+      accessToken,
+      init: { method: "POST", body: JSON.stringify(payload) },
+    }),
+
+  releaseCanvasLock: (
+    workspaceSlug: string,
+    accessToken: string,
+    channelId: string,
+    blockId?: string | null
+  ) =>
+    request<CanvasDTO>(
+      `/api/v1/channels/${channelId}/canvas/lock${
+        blockId ? `?block_id=${encodeURIComponent(blockId)}` : ""
+      }`,
+      {
+        workspaceSlug,
+        accessToken,
+        init: { method: "DELETE" },
+      }
+    ),
 };
