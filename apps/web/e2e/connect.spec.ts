@@ -276,7 +276,7 @@ test.describe("Connect E2E & Accessibility", () => {
       });
       await expect(pollArticle).toBeVisible({ timeout: 10000 });
       await pollArticle.getByRole("button", { name: /FastAPI/i }).click();
-      await expect(pollArticle.getByText(/1 total vote/i)).toBeVisible({ timeout: 10000 });
+      await expect(pollArticle.getByText(/1 vote/i)).toBeVisible({ timeout: 10000 });
 
       // 2. Offline IndexedDB outbox queue & idempotent replay on reconnect
       await context.setOffline(true);
@@ -284,7 +284,7 @@ test.describe("Connect E2E & Accessibility", () => {
 
       const offlineMsg = `Offline queued E2E ${Date.now()}`;
       await composer.fill(offlineMsg);
-      await page.getByRole("button", { name: /^Send$/ }).click();
+      await page.getByRole("button", { name: /^Queue$/ }).click();
 
       const queuedRow = page.locator("article.message-row", { hasText: offlineMsg });
       await expect(queuedRow).toBeVisible();

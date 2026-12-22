@@ -19,5 +19,6 @@ __pycache__/
 dev-dist/
 playwright-report/
 test-results/
+.lighthouseci/
 .DS_Store
 Thumbs.db

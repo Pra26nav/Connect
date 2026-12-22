@@ -56,22 +56,26 @@ export function AdminAnalyticsModal({
   const [themeError, setThemeError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (open) {
-      setThemeDraft({
-        accent_color: initialTheme?.accent_color ?? null,
-        accent_hover_color: initialTheme?.accent_hover_color ?? null,
-        sidebar_color: initialTheme?.sidebar_color ?? null,
-        sidebar_active_color: initialTheme?.sidebar_active_color ?? null,
-        logo_url: initialTheme?.logo_url ?? null,
-      });
-      setThemeMsg(null);
-      setThemeError(null);
-      setIntegrationErr(null);
-      if (!webhookChannelId && channels.length > 0) {
-        setWebhookChannelId(channels[0].id);
-      }
+    if (!open) return;
+    setThemeDraft({
+      accent_color: initialTheme?.accent_color ?? null,
+      accent_hover_color: initialTheme?.accent_hover_color ?? null,
+      sidebar_color: initialTheme?.sidebar_color ?? null,
+      sidebar_active_color: initialTheme?.sidebar_active_color ?? null,
+      logo_url: initialTheme?.logo_url ?? null,
+    });
+    setThemeMsg(null);
+    setThemeError(null);
+    setIntegrationErr(null);
+    // Reset only when modal opens or workspace changes, not when save mutates initialTheme
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, workspaceSlug]);
+
+  useEffect(() => {
+    if (open && !webhookChannelId && channels.length > 0) {
+      setWebhookChannelId(channels[0].id);
     }
-  }, [open, initialTheme, channels, webhookChannelId]);
+  }, [open, channels, webhookChannelId]);
 
   const analyticsQuery = useQuery({
     queryKey: ["admin-analytics", workspaceSlug, daysWindow],
@@ -514,6 +518,7 @@ export function AdminAnalyticsModal({
                   className="field-input"
                   value={themeDraft.accent_color ?? ""}
                   placeholder="#1264a3"
+                  aria-label="Accent color hex"
                   onChange={(e) => {
                     const next = { ...themeDraft, accent_color: e.target.value || null };
                     setThemeDraft(next);
@@ -539,6 +544,7 @@ export function AdminAnalyticsModal({
                   className="field-input"
                   value={themeDraft.accent_hover_color ?? ""}
                   placeholder="#0b4c8c"
+                  aria-label="Accent hover hex"
                   onChange={(e) => {
                     const next = { ...themeDraft, accent_hover_color: e.target.value || null };
                     setThemeDraft(next);
@@ -564,6 +570,7 @@ export function AdminAnalyticsModal({
                   className="field-input"
                   value={themeDraft.sidebar_color ?? ""}
                   placeholder="#3f0e40"
+                  aria-label="Sidebar color hex"
                   onChange={(e) => {
                     const next = { ...themeDraft, sidebar_color: e.target.value || null };
                     setThemeDraft(next);
@@ -591,6 +598,7 @@ export function AdminAnalyticsModal({
                   className="field-input"
                   value={themeDraft.sidebar_active_color ?? ""}
                   placeholder="#1164a3"
+                  aria-label="Sidebar active hex"
                   onChange={(e) => {
                     const next = { ...themeDraft, sidebar_active_color: e.target.value || null };
                     setThemeDraft(next);

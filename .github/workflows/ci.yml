@@ -131,44 +131,21 @@ jobs:
           pnpm install --no-frozen-lockfile
           pnpm --filter @connect/web exec playwright install chromium --with-deps
 
-      - name: Seed test workspaces and users
+      - name: Run Playwright E2E + axe-core audits (live MongoDB & Redis)
         env:
+          E2E_USE_LIVE_DB: "1"
+          E2E_API_PORT: "8001"
+          E2E_WEB_PORT: "5174"
           MONGODB_URI: mongodb://127.0.0.1:27017/connect?replicaSet=rs0&directConnection=true
           REDIS_URL: redis://127.0.0.1:6379/0
-        run: uv run --package connect-api python apps/api/scripts/seed.py
+        run: pnpm --filter @connect/web test:e2e
 
-      - name: Build web frontend
-        env:
-          VITE_API_URL: http://127.0.0.1:8000
-          VITE_WS_URL: ws://127.0.0.1:8000
-        run: pnpm --filter @connect/web build
-
-      - name: Start API, run Playwright E2E + axe-core audits
-        env:
-          MONGODB_URI: mongodb://127.0.0.1:27017/connect?replicaSet=rs0&directConnection=true
-          REDIS_URL: redis://127.0.0.1:6379/0
-          CORS_ORIGINS: http://127.0.0.1:5173,http://localhost:5173
-          E2E_BASE_URL: http://127.0.0.1:5173
-        run: |
-          uv run --package connect-api uvicorn connect_api.main:app --host 127.0.0.1 --port 8000 &
-          API_PID=$!
-          pnpm --filter @connect/web preview --host 127.0.0.1 --port 5173 &
-          WEB_PID=$!
-          trap "kill $API_PID $WEB_PID || true" EXIT
-
-          for i in $(seq 1 30); do
-            if curl -sf http://127.0.0.1:8000/health >/dev/null && curl -sf http://127.0.0.1:5173/ >/dev/null; then
-              break
-            fi
-            sleep 1
-          done
-
-          pnpm --filter @connect/web test:e2e
-
-      - name: Upload Playwright report on failure
+      - name: Upload Playwright report and failure traces
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: playwright-report
-          path: apps/web/playwright-report
+          name: playwright-artifacts
+          path: |
+            apps/web/playwright-report
+            apps/web/test-results
           retention-days: 7

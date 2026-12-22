@@ -366,11 +366,11 @@ export function useRealtimeSync(
             frame.max_participants,
             frame.ice_servers
           );
-          const currentHuddleCh = useAppStore.getState().activeHuddleChannelId;
+        } else if (frame.type === "huddle.leave") {
           if (
-            currentHuddleCh === frame.channel_id &&
             ctx.currentUserId &&
-            !frame.participants.some((p) => p.user_id === ctx.currentUserId)
+            frame.user_id === ctx.currentUserId &&
+            useAppStore.getState().activeHuddleChannelId === frame.channel_id
           ) {
             setActiveHuddleChannelId(null);
           }
