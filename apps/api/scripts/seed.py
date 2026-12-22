@@ -173,222 +173,225 @@ def ensure_minio_bucket_best_effort(settings: Settings) -> None:
         logger.info("Skipping MinIO bucket init (MinIO unavailable): %s", exc)
 
 
-async def seed() -> None:
-    settings = get_settings()
-    ensure_minio_bucket_best_effort(settings)
-    await init_db(settings)
-
+async def seed_fixtures() -> None:
     membership_repo = TenantScopedRepository(Membership)
     channel_repo = TenantScopedRepository(Channel)
     cm_repo = TenantScopedRepository(ChannelMember)
     message_repo = TenantScopedRepository(Message)
 
+    acme = await upsert_workspace("acme", "Acme Corp", "pro")
+    globex = await upsert_workspace("globex", "Globex Corporation", "enterprise")
+
+    acme_id = str(acme.id)
+    globex_id = str(globex.id)
+
+    alice = await upsert_user("alice@connect.local", "alice", "Alice Mercer", "password123!")
+    bob = await upsert_user("bob@connect.local", "bob", "Bob Vance", "password123!")
+    carol = await upsert_user("carol@connect.local", "carol", "Carol Danvers", "password123!")
+    dave = await upsert_user("dave@connect.local", "dave", "Dave Guest", "password123!")
+
+    all_user_ids = [str(alice.id), str(bob.id), str(carol.id), str(dave.id)]
+    privileged_ids = [str(alice.id), str(bob.id)]
+
+    acme_roles: list[tuple[User, WorkspaceRole, str]] = [
+        (alice, "owner", "Founder & CEO"),
+        (bob, "admin", "VP of Engineering"),
+        (carol, "member", "Staff Engineer"),
+        (dave, "guest", "External Consultant"),
+    ]
+    for user, role, title in acme_roles:
+        await upsert_membership(membership_repo, acme_id, str(user.id), role, title)
+
+    globex_roles: list[tuple[User, WorkspaceRole, str]] = [
+        (bob, "owner", "Managing Director"),
+        (carol, "admin", "Platform Lead"),
+        (alice, "member", "Advisor"),
+        (dave, "guest", "Vendor Partner"),
+    ]
+    for user, role, title in globex_roles:
+        await upsert_membership(membership_repo, globex_id, str(user.id), role, title)
+
+    acme_general = await upsert_channel(
+        channel_repo,
+        cm_repo,
+        acme_id,
+        name="general",
+        slug="general",
+        topic="Company-wide announcements and updates",
+        is_private=False,
+        member_ids=all_user_ids,
+        created_by=str(alice.id),
+    )
+    acme_eng = await upsert_channel(
+        channel_repo,
+        cm_repo,
+        acme_id,
+        name="engineering",
+        slug="engineering",
+        topic="Architecture, releases, and incidents",
+        is_private=False,
+        member_ids=[str(alice.id), str(bob.id), str(carol.id)],
+        created_by=str(bob.id),
+    )
+    acme_leadership = await upsert_channel(
+        channel_repo,
+        cm_repo,
+        acme_id,
+        name="leadership",
+        slug="leadership",
+        topic="Private leadership planning",
+        is_private=True,
+        member_ids=privileged_ids,
+        created_by=str(alice.id),
+    )
+
+    globex_general = await upsert_channel(
+        channel_repo,
+        cm_repo,
+        globex_id,
+        name="general",
+        slug="general",
+        topic="Globex town square",
+        is_private=False,
+        member_ids=all_user_ids,
+        created_by=str(bob.id),
+    )
+    globex_scorpio = await upsert_channel(
+        channel_repo,
+        cm_repo,
+        globex_id,
+        name="project-scorpio",
+        slug="project-scorpio",
+        topic="Confidential roadmap",
+        is_private=True,
+        member_ids=[str(bob.id), str(carol.id)],
+        created_by=str(bob.id),
+    )
+
+    acme_dm = await upsert_channel(
+        channel_repo,
+        cm_repo,
+        acme_id,
+        name="alice, bob",
+        slug="dm-alice-bob",
+        topic="Direct message",
+        is_private=True,
+        member_ids=[str(alice.id), str(bob.id)],
+        created_by=str(alice.id),
+        channel_type="dm",
+        dm_participant_ids=[str(alice.id), str(bob.id)],
+    )
+
+    globex_dm = await upsert_channel(
+        channel_repo,
+        cm_repo,
+        globex_id,
+        name="bob, carol",
+        slug="dm-bob-carol",
+        topic="Direct message",
+        is_private=True,
+        member_ids=[str(bob.id), str(carol.id)],
+        created_by=str(bob.id),
+        channel_type="dm",
+        dm_participant_ids=[str(bob.id), str(carol.id)],
+    )
+
+    if await message_repo.count(acme_id, {"channel_id": str(acme_general.id)}) == 0:
+        welcome = await append_seed_message(
+            channel_repo,
+            message_repo,
+            acme_id,
+            acme_general,
+            str(alice.id),
+            "Welcome to the Acme Corp workspace on Connect!",
+        )
+        await append_seed_message(
+            channel_repo,
+            message_repo,
+            acme_id,
+            acme_general,
+            str(bob.id),
+            "Glad to be here—let's ship Q4 goals.",
+            thread_root_id=str(welcome.id),
+        )
+        await append_seed_message(
+            channel_repo,
+            message_repo,
+            acme_id,
+            acme_general,
+            str(dave.id),
+            "Thanks for the guest invite, Acme team!",
+        )
+
+    if await message_repo.count(acme_id, {"channel_id": str(acme_eng.id)}) == 0:
+        await append_seed_message(
+            channel_repo,
+            message_repo,
+            acme_id,
+            acme_eng,
+            str(carol.id),
+            "MongoDB Change Streams and ARQ worker pipeline are online.",
+        )
+
+    if await message_repo.count(acme_id, {"channel_id": str(acme_leadership.id)}) == 0:
+        await append_seed_message(
+            channel_repo,
+            message_repo,
+            acme_id,
+            acme_leadership,
+            str(alice.id),
+            "Private sync: reviewing multi-tenant isolation audits today.",
+        )
+
+    if await message_repo.count(globex_id, {"channel_id": str(globex_general.id)}) == 0:
+        await append_seed_message(
+            channel_repo,
+            message_repo,
+            globex_id,
+            globex_general,
+            str(bob.id),
+            "Welcome to Globex Corporation!",
+        )
+
+    if await message_repo.count(globex_id, {"channel_id": str(globex_scorpio.id)}) == 0:
+        await append_seed_message(
+            channel_repo,
+            message_repo,
+            globex_id,
+            globex_scorpio,
+            str(carol.id),
+            "Project Scorpio milestone 1 kickoff notes posted.",
+        )
+
+    if await message_repo.count(acme_id, {"channel_id": str(acme_dm.id)}) == 0:
+        await append_seed_message(
+            channel_repo,
+            message_repo,
+            acme_id,
+            acme_dm,
+            str(bob.id),
+            "Hey Alice, ready for the Acme architecture review?",
+        )
+
+    if await message_repo.count(globex_id, {"channel_id": str(globex_dm.id)}) == 0:
+        await append_seed_message(
+            channel_repo,
+            message_repo,
+            globex_id,
+            globex_dm,
+            str(carol.id),
+            "Hey Bob, Globex staging cluster is green.",
+        )
+
+    logger.info("Seed completed successfully.")
+
+
+async def seed() -> None:
+    settings = get_settings()
+    ensure_minio_bucket_best_effort(settings)
+    await init_db(settings)
     try:
-        acme = await upsert_workspace("acme", "Acme Corp", "pro")
-        globex = await upsert_workspace("globex", "Globex Corporation", "enterprise")
-
-        acme_id = str(acme.id)
-        globex_id = str(globex.id)
-
-        alice = await upsert_user("alice@connect.local", "alice", "Alice Mercer", "password123!")
-        bob = await upsert_user("bob@connect.local", "bob", "Bob Vance", "password123!")
-        carol = await upsert_user("carol@connect.local", "carol", "Carol Danvers", "password123!")
-        dave = await upsert_user("dave@connect.local", "dave", "Dave Guest", "password123!")
-
-        all_user_ids = [str(alice.id), str(bob.id), str(carol.id), str(dave.id)]
-        privileged_ids = [str(alice.id), str(bob.id)]
-
-        acme_roles: list[tuple[User, WorkspaceRole, str]] = [
-            (alice, "owner", "Founder & CEO"),
-            (bob, "admin", "VP of Engineering"),
-            (carol, "member", "Staff Engineer"),
-            (dave, "guest", "External Consultant"),
-        ]
-        for user, role, title in acme_roles:
-            await upsert_membership(membership_repo, acme_id, str(user.id), role, title)
-
-        globex_roles: list[tuple[User, WorkspaceRole, str]] = [
-            (bob, "owner", "Managing Director"),
-            (carol, "admin", "Platform Lead"),
-            (alice, "member", "Advisor"),
-            (dave, "guest", "Vendor Partner"),
-        ]
-        for user, role, title in globex_roles:
-            await upsert_membership(membership_repo, globex_id, str(user.id), role, title)
-
-        acme_general = await upsert_channel(
-            channel_repo,
-            cm_repo,
-            acme_id,
-            name="general",
-            slug="general",
-            topic="Company-wide announcements and updates",
-            is_private=False,
-            member_ids=all_user_ids,
-            created_by=str(alice.id),
-        )
-        acme_eng = await upsert_channel(
-            channel_repo,
-            cm_repo,
-            acme_id,
-            name="engineering",
-            slug="engineering",
-            topic="Architecture, releases, and incidents",
-            is_private=False,
-            member_ids=[str(alice.id), str(bob.id), str(carol.id)],
-            created_by=str(bob.id),
-        )
-        acme_leadership = await upsert_channel(
-            channel_repo,
-            cm_repo,
-            acme_id,
-            name="leadership",
-            slug="leadership",
-            topic="Private leadership planning",
-            is_private=True,
-            member_ids=privileged_ids,
-            created_by=str(alice.id),
-        )
-
-        globex_general = await upsert_channel(
-            channel_repo,
-            cm_repo,
-            globex_id,
-            name="general",
-            slug="general",
-            topic="Globex town square",
-            is_private=False,
-            member_ids=all_user_ids,
-            created_by=str(bob.id),
-        )
-        globex_scorpio = await upsert_channel(
-            channel_repo,
-            cm_repo,
-            globex_id,
-            name="project-scorpio",
-            slug="project-scorpio",
-            topic="Confidential roadmap",
-            is_private=True,
-            member_ids=[str(bob.id), str(carol.id)],
-            created_by=str(bob.id),
-        )
-
-        acme_dm = await upsert_channel(
-            channel_repo,
-            cm_repo,
-            acme_id,
-            name="alice, bob",
-            slug="dm-alice-bob",
-            topic="Direct message",
-            is_private=True,
-            member_ids=[str(alice.id), str(bob.id)],
-            created_by=str(alice.id),
-            channel_type="dm",
-            dm_participant_ids=[str(alice.id), str(bob.id)],
-        )
-
-        globex_dm = await upsert_channel(
-            channel_repo,
-            cm_repo,
-            globex_id,
-            name="bob, carol",
-            slug="dm-bob-carol",
-            topic="Direct message",
-            is_private=True,
-            member_ids=[str(bob.id), str(carol.id)],
-            created_by=str(bob.id),
-            channel_type="dm",
-            dm_participant_ids=[str(bob.id), str(carol.id)],
-        )
-
-        if await message_repo.count(acme_id, {"channel_id": str(acme_general.id)}) == 0:
-            welcome = await append_seed_message(
-                channel_repo,
-                message_repo,
-                acme_id,
-                acme_general,
-                str(alice.id),
-                "Welcome to the Acme Corp workspace on Connect!",
-            )
-            await append_seed_message(
-                channel_repo,
-                message_repo,
-                acme_id,
-                acme_general,
-                str(bob.id),
-                "Glad to be here—let's ship Q4 goals.",
-                thread_root_id=str(welcome.id),
-            )
-            await append_seed_message(
-                channel_repo,
-                message_repo,
-                acme_id,
-                acme_general,
-                str(dave.id),
-                "Thanks for the guest invite, Acme team!",
-            )
-
-        if await message_repo.count(acme_id, {"channel_id": str(acme_eng.id)}) == 0:
-            await append_seed_message(
-                channel_repo,
-                message_repo,
-                acme_id,
-                acme_eng,
-                str(carol.id),
-                "MongoDB Change Streams and ARQ worker pipeline are online.",
-            )
-
-        if await message_repo.count(acme_id, {"channel_id": str(acme_leadership.id)}) == 0:
-            await append_seed_message(
-                channel_repo,
-                message_repo,
-                acme_id,
-                acme_leadership,
-                str(alice.id),
-                "Private sync: reviewing multi-tenant isolation audits today.",
-            )
-
-        if await message_repo.count(globex_id, {"channel_id": str(globex_general.id)}) == 0:
-            await append_seed_message(
-                channel_repo,
-                message_repo,
-                globex_id,
-                globex_general,
-                str(bob.id),
-                "Welcome to Globex Corporation!",
-            )
-
-        if await message_repo.count(globex_id, {"channel_id": str(globex_scorpio.id)}) == 0:
-            await append_seed_message(
-                channel_repo,
-                message_repo,
-                globex_id,
-                globex_scorpio,
-                str(carol.id),
-                "Project Scorpio milestone 1 kickoff notes posted.",
-            )
-
-        if await message_repo.count(acme_id, {"channel_id": str(acme_dm.id)}) == 0:
-            await append_seed_message(
-                channel_repo,
-                message_repo,
-                acme_id,
-                acme_dm,
-                str(bob.id),
-                "Hey Alice, ready for the Acme architecture review?",
-            )
-
-        if await message_repo.count(globex_id, {"channel_id": str(globex_dm.id)}) == 0:
-            await append_seed_message(
-                channel_repo,
-                message_repo,
-                globex_id,
-                globex_dm,
-                str(carol.id),
-                "Hey Bob, Globex staging cluster is green.",
-            )
-
-        logger.info("Seed completed successfully.")
+        await seed_fixtures()
     finally:
         await close_db()
 

@@ -458,6 +458,87 @@ export interface ApiErrorResponse {
   code?: string;
 }
 
+/* --- Audio Huddles & WebRTC Signaling --- */
+
+export interface HuddleParticipantDTO {
+  user_id: string;
+  muted: boolean;
+  speaking: boolean;
+  joined_at: string;
+}
+
+export interface HuddleIceServerDTO {
+  urls: string | string[];
+  username?: string;
+  credential?: string;
+}
+
+export interface HuddleConfigResponse {
+  ice_servers: HuddleIceServerDTO[];
+  max_participants: number;
+}
+
+export interface HuddleSDPInitDTO {
+  type: "offer" | "answer" | "pranswer" | "rollback";
+  sdp?: string;
+}
+
+export interface HuddleIceCandidateDTO {
+  candidate: string;
+  sdpMid?: string | null;
+  sdpMLineIndex?: number | null;
+  usernameFragment?: string | null;
+}
+
+/* --- Collaborative Channel Canvas --- */
+
+export type CanvasBlockType = "markdown" | "checklist";
+
+export interface CanvasChecklistItemDTO {
+  id: string;
+  text: string;
+  checked: boolean;
+}
+
+export interface CanvasBlockDTO {
+  id: string;
+  type: CanvasBlockType;
+  content: string;
+  items?: CanvasChecklistItemDTO[];
+  lock_owner?: string | null;
+  lock_expires_at?: string | null;
+  updated_by?: string | null;
+  updated_at: string;
+}
+
+export interface CanvasDTO {
+  id: string;
+  workspace_id: string;
+  channel_id: string;
+  blocks: CanvasBlockDTO[];
+  lock_owner?: string | null;
+  lock_expires_at?: string | null;
+  version: number;
+  updated_at: string;
+}
+
+export interface CanvasBlockInputDTO {
+  id: string;
+  type: CanvasBlockType;
+  content: string;
+  items?: CanvasChecklistItemDTO[];
+}
+
+export interface UpdateCanvasRequest {
+  expected_version: number;
+  blocks: CanvasBlockInputDTO[];
+}
+
+export interface CanvasLockRequest {
+  block_id?: string | null;
+  ttl_seconds?: number;
+}
+
 /* --- WebSocket Frames --- */
 
 export type ClientWSFrame =
@@ -476,7 +557,33 @@ export type ClientWSFrame =
   | { type: "typing.start"; channel_id: string }
   | { type: "typing.stop"; channel_id: string }
   | { type: "presence.heartbeat"; status: PresenceStatus }
-  | { type: "presence.update"; status: PresenceStatus };
+  | { type: "presence.update"; status: PresenceStatus }
+  | { type: "huddle.join"; channel_id: string; muted?: boolean }
+  | { type: "huddle.leave"; channel_id: string }
+  | {
+      type: "huddle.offer";
+      channel_id: string;
+      target_user_id: string;
+      sdp: HuddleSDPInitDTO;
+    }
+  | {
+      type: "huddle.answer";
+      channel_id: string;
+      target_user_id: string;
+      sdp: HuddleSDPInitDTO;
+    }
+  | {
+      type: "huddle.ice";
+      channel_id: string;
+      target_user_id: string;
+      candidate: HuddleIceCandidateDTO;
+    }
+  | {
+      type: "huddle.state";
+      channel_id: string;
+      muted?: boolean;
+      speaking?: boolean;
+    };
 
 export type ServerWSFrame =
   | { type: "ws.ready"; workspace_id: string; user_id: string; connection_id: string }
@@ -540,6 +647,76 @@ export type ServerWSFrame =
   | { type: "typing.stop"; workspace_id: string; channel_id: string; user_id: string }
   | { type: "presence.update"; workspace_id: string; user_id: string; status: PresenceStatus }
   | { type: "workspace.theme_updated"; workspace_id: string; theme: WorkspaceThemeDTO }
+  | {
+      type: "huddle.join";
+      workspace_id: string;
+      channel_id: string;
+      user_id: string;
+      muted: boolean;
+      joined_at: string;
+    }
+  | {
+      type: "huddle.leave";
+      workspace_id: string;
+      channel_id: string;
+      user_id: string;
+    }
+  | {
+      type: "huddle.offer";
+      workspace_id: string;
+      channel_id: string;
+      from_user_id: string;
+      target_user_id: string;
+      sdp: HuddleSDPInitDTO;
+    }
+  | {
+      type: "huddle.answer";
+      workspace_id: string;
+      channel_id: string;
+      from_user_id: string;
+      target_user_id: string;
+      sdp: HuddleSDPInitDTO;
+    }
+  | {
+      type: "huddle.ice";
+      workspace_id: string;
+      channel_id: string;
+      from_user_id: string;
+      target_user_id: string;
+      candidate: HuddleIceCandidateDTO;
+    }
+  | {
+      type: "huddle.state";
+      workspace_id: string;
+      channel_id: string;
+      participants: HuddleParticipantDTO[];
+      max_participants: number;
+      ice_servers?: HuddleIceServerDTO[];
+    }
+  | {
+      type: "canvas.updated";
+      workspace_id: string;
+      channel_id: string;
+      canvas: CanvasDTO;
+      updated_by: string;
+    }
+  | {
+      type: "canvas.lock.acquired";
+      workspace_id: string;
+      channel_id: string;
+      block_id?: string | null;
+      lock_owner: string;
+      lock_expires_at: string;
+      version: number;
+    }
+  | {
+      type: "canvas.lock.released";
+      workspace_id: string;
+      channel_id: string;
+      block_id?: string | null;
+      released_by: string;
+      version: number;
+    }
   | { type: "ws.error"; message: string; code?: string; channel_id?: string };
 
 /* --- Canonical Domain Type Aliases --- */
@@ -548,6 +725,10 @@ export type Member = WorkspaceMemberDTO;
 export type Channel = ChannelDTO;
 export type Attachment = MessageAttachmentDTO;
 export type Message = MessageDTO;
+export type HuddleParticipant = HuddleParticipantDTO;
+export type HuddleIceServer = HuddleIceServerDTO;
+export type Canvas = CanvasDTO;
+export type CanvasBlock = CanvasBlockDTO;
 export type ClientWSEvent = ClientWSFrame;
 export type ServerWSEvent = ServerWSFrame;
 export type WebSocketEvent = ClientWSEvent | ServerWSEvent;

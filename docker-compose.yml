@@ -124,6 +124,12 @@ services:
       MINIO_BUCKET: ${MINIO_BUCKET:-connect-uploads}
       MEILISEARCH_URL: http://meilisearch:7700
       MEILISEARCH_MASTER_KEY: ${MEILISEARCH_MASTER_KEY:-connect_dev_meili_key}
+      STUN_URLS: ${STUN_URLS:-stun:stun.l.google.com:19302}
+      TURN_URLS: ${TURN_URLS:-}
+      TURN_USERNAME: ${TURN_USERNAME:-}
+      TURN_CREDENTIAL: ${TURN_CREDENTIAL:-}
+      TURN_SHARED_SECRET: ${TURN_SHARED_SECRET:-}
+      HUDDLE_MAX_PARTICIPANTS: ${HUDDLE_MAX_PARTICIPANTS:-4}
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173}
     ports:
       - "8000:8000"
@@ -199,6 +205,24 @@ services:
       - ./packages/shared-types/src:/workspace/packages/shared-types/src
     depends_on:
       - api
+
+  coturn:
+    image: coturn/coturn:4.6-alpine
+    profiles: ["huddle", "turn"]
+    command:
+      - -n
+      - --log-file=stdout
+      - --realm=${TURN_REALM:-connect.local}
+      - --listening-port=3478
+      - --min-port=49152
+      - --max-port=49200
+      - --lt-cred-mech
+      - --user=${TURN_USERNAME:-connect}:${TURN_CREDENTIAL:-connect_turn_dev}
+      - --no-cli
+    ports:
+      - "3478:3478/udp"
+      - "3478:3478/tcp"
+      - "49152-49200:49152-49200/udp"
 
 volumes:
   mongo_data:

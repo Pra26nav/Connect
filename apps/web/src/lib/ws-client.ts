@@ -32,6 +32,11 @@ interface SocketCallbacks {
   onFrame: (frame: ServerWSFrame) => void;
 }
 
+export type HuddleSignalFrame = Extract<
+  ServerWSFrame,
+  { type: "huddle.offer" | "huddle.answer" | "huddle.ice" }
+>;
+
 export class RealtimeSocketClient {
   private ws: WebSocket | null = null;
   private attempt = 0;
@@ -41,6 +46,20 @@ export class RealtimeSocketClient {
   private manuallyClosed = false;
   private activeChannelIds = new Set<string>();
   private lastSeqByChannel = new Map<string, number>();
+  private huddleSignalListeners = new Set<(frame: HuddleSignalFrame) => void>();
+
+  onHuddleSignal(listener: (frame: HuddleSignalFrame) => void): () => void {
+    this.huddleSignalListeners.add(listener);
+    return () => {
+      this.huddleSignalListeners.delete(listener);
+    };
+  }
+
+  emitHuddleSignal(frame: HuddleSignalFrame): void {
+    for (const listener of this.huddleSignalListeners) {
+      listener(frame);
+    }
+  }
 
   constructor(
     private readonly token: string,
@@ -228,7 +247,11 @@ export function useRealtimeSync(
   const setWsStatus = useAppStore((s) => s.setWsStatus);
   const setTypingUser = useAppStore((s) => s.setTypingUser);
   const setPresence = useAppStore((s) => s.setPresence);
+  const setHuddleState = useAppStore((s) => s.setHuddleState);
+  const setHuddleError = useAppStore((s) => s.setHuddleError);
+  const setActiveHuddleChannelId = useAppStore((s) => s.setActiveHuddleChannelId);
   const announce = useAppStore((s) => s.announce);
+  const announceAlert = useAppStore((s) => s.announceAlert);
 
   useEffect(() => {
     if (!accessToken || !workspaceSlug) {
@@ -333,6 +356,36 @@ export function useRealtimeSync(
         } else if (frame.type === "typing.stop") {
           clearTypingExpiry(frame.channel_id, frame.user_id);
           setTypingUser(frame.channel_id, frame.user_id, false);
+        } else if (frame.type === "huddle.state") {
+          setHuddleState(
+            frame.channel_id,
+            frame.participants,
+            frame.max_participants,
+            frame.ice_servers
+          );
+          const currentHuddleCh = useAppStore.getState().activeHuddleChannelId;
+          if (
+            currentHuddleCh === frame.channel_id &&
+            ctx.currentUserId &&
+            !frame.participants.some((p) => p.user_id === ctx.currentUserId)
+          ) {
+            setActiveHuddleChannelId(null);
+          }
+        } else if (
+          frame.type === "huddle.offer" ||
+          frame.type === "huddle.answer" ||
+          frame.type === "huddle.ice"
+        ) {
+          client.emitHuddleSignal(frame);
+        } else if (frame.type === "ws.error" && frame.code?.startsWith("HUDDLE_")) {
+          setHuddleError(frame.message);
+          announceAlert(frame.message);
+          if (frame.code === "HUDDLE_FULL" && frame.channel_id) {
+            const activeHuddle = useAppStore.getState().activeHuddleChannelId;
+            if (activeHuddle === frame.channel_id) {
+              setActiveHuddleChannelId(null);
+            }
+          }
         }
       },
     });
@@ -357,7 +410,19 @@ export function useRealtimeSync(
         clientRef.current = null;
       }
     };
-  }, [accessToken, workspaceSlug, queryClient, setWsStatus, setTypingUser, setPresence, announce]);
+  }, [
+    accessToken,
+    workspaceSlug,
+    queryClient,
+    setWsStatus,
+    setTypingUser,
+    setPresence,
+    setHuddleState,
+    setHuddleError,
+    setActiveHuddleChannelId,
+    announce,
+    announceAlert,
+  ]);
 
   useEffect(() => {
     const client = clientRef.current;

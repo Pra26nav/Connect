@@ -34,6 +34,7 @@ import {
 } from "../lib/cache";
 import { flushOutboxQueue, listOutboxMessages } from "../lib/outbox";
 import { applyTenantTheme } from "../lib/themeInjector";
+import { useHuddleController } from "../lib/huddle-rtc";
 import { useRealtimeSync } from "../lib/ws-client";
 import { MessageList, useOptimisticSend } from "../features/timeline";
 import { useAppStore, type ThemeMode } from "../stores/appStore";
@@ -43,6 +44,7 @@ import { AuthScreen } from "../components/AuthScreen";
 import { CommandPalette } from "../components/CommandPalette";
 import { CreateChannelModal } from "../components/CreateChannelModal";
 import { ErrorBoundary } from "../components/ErrorBoundary";
+import { HuddleBar } from "../components/HuddleBar";
 import { InviteModal } from "../components/InviteModal";
 import { RichComposer } from "../components/RichComposer";
 import { ScheduledModal } from "../components/ScheduledModal";
@@ -70,6 +72,11 @@ export function AppShell() {
     liveAnnouncement,
     alertAnnouncement,
     theme,
+    huddleByChannel,
+    huddleSpeakingByUser,
+    huddleMaxParticipants,
+    huddleError,
+    setHuddleError,
     setSession,
     clearSession,
     setActiveChannelId,
@@ -277,7 +284,11 @@ export function AppShell() {
 
   useEffect(() => {
     if (!activeChannelId && channelsQuery.data?.length) {
-      setActiveChannelId(channelsQuery.data[0].id);
+      const defaultChannel =
+        channelsQuery.data.find((c) => c.slug === "general") ??
+        channelsQuery.data.find((c) => c.channel_type === "public") ??
+        channelsQuery.data[0];
+      setActiveChannelId(defaultChannel.id);
     }
   }, [activeChannelId, channelsQuery.data, setActiveChannelId]);
 
@@ -359,6 +370,20 @@ export function AppShell() {
         });
       }
     },
+  });
+
+  const {
+    activeHuddleChannelId,
+    huddleMuted,
+    huddleListenOnly,
+    joinHuddle,
+    leaveHuddle,
+    toggleMute: toggleHuddleMute,
+  } = useHuddleController({
+    socketClient,
+    workspaceSlug,
+    accessToken,
+    currentUserId: currentUser?.id ?? null,
   });
 
   const { sendMessage: dispatchOptimisticMessage, clearAckTimer } = useOptimisticSend({
@@ -1078,6 +1103,37 @@ export function AppShell() {
                 {activeChannel.muted ? "🔕 Muted" : "🔔 Mute"}
               </button>
             )}
+            {activeChannel && activeChannel.is_member && (() => {
+              const chParticipants = huddleByChannel[activeChannel.id] ?? [];
+              const inThisHuddle = activeHuddleChannelId === activeChannel.id;
+              const isFull = chParticipants.length >= huddleMaxParticipants && !inThisHuddle;
+              return (
+                <button
+                  type="button"
+                  className={`btn-secondary huddle-header-btn ${inThisHuddle ? "is-active" : ""}`}
+                  aria-pressed={inThisHuddle}
+                  disabled={isFull}
+                  aria-label={
+                    inThisHuddle
+                      ? `Leave audio huddle in #${activeChannel.name}`
+                      : isFull
+                        ? `Audio huddle in #${activeChannel.name} is full (${chParticipants.length} of ${huddleMaxParticipants})`
+                        : chParticipants.length > 0
+                          ? `Join audio huddle in #${activeChannel.name} (${chParticipants.length} of ${huddleMaxParticipants})`
+                          : `Start audio huddle in #${activeChannel.name}`
+                  }
+                  onClick={() => {
+                    if (inThisHuddle) {
+                      leaveHuddle(activeChannel.id);
+                    } else {
+                      void joinHuddle(activeChannel.id);
+                    }
+                  }}
+                >
+                  🎧 Huddle{chParticipants.length > 0 ? ` (${chParticipants.length}/${huddleMaxParticipants})` : ""}
+                </button>
+              );
+            })()}
             <span className={`ws-status-pill status-${wsStatus}`} title={`WebSocket: ${wsStatus}`}>
               <span className="ws-status-dot" aria-hidden="true" />
               {wsStatus === "connected"
@@ -1118,6 +1174,25 @@ export function AppShell() {
               Join channel
             </button>
           </div>
+        )}
+
+        {activeChannel && (
+          <HuddleBar
+            channelName={activeChannel.name}
+            participants={huddleByChannel[activeChannel.id] ?? []}
+            maxParticipants={huddleMaxParticipants}
+            isJoined={activeHuddleChannelId === activeChannel.id}
+            muted={huddleMuted}
+            listenOnly={huddleListenOnly}
+            currentUserId={currentUser.id}
+            membersByUserId={membersByUserId}
+            speakingByUser={huddleSpeakingByUser}
+            error={huddleError}
+            onJoin={() => void joinHuddle(activeChannel.id)}
+            onLeave={() => leaveHuddle(activeChannel.id)}
+            onToggleMute={() => void toggleHuddleMute()}
+            onDismissError={() => setHuddleError(null)}
+          />
         )}
 
         <ErrorBoundary fallbackTitle="Message timeline error">

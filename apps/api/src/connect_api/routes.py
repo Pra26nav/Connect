@@ -16,7 +16,7 @@ from fastapi import (
     Response,
     status,
 )
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import ValidationError
 from pymongo import ASCENDING, DESCENDING
@@ -25,6 +25,13 @@ from tenant_core import TenantScopedRepository
 from connect_api.ai import stream_ask_workspace_sse, stream_catch_me_up_sse
 from connect_api.analytics import get_admin_analytics, record_workspace_activity
 from connect_api.audit import record_audit_event
+from connect_api.canvas import (
+    CanvasConflictError,
+    acquire_canvas_lock,
+    get_channel_canvas,
+    release_canvas_lock,
+    update_channel_canvas,
+)
 from connect_api.config import get_settings
 from connect_api.db import clients
 from connect_api.deps import (
@@ -66,6 +73,9 @@ from connect_api.schemas import (
     AskWorkspaceIn,
     AuditEventOut,
     AuthTokenOut,
+    CanvasLockIn,
+    CanvasOut,
+    CanvasUpdateIn,
     ChannelMemberOut,
     ChannelOut,
     CreateApiKeyIn,
@@ -78,6 +88,8 @@ from connect_api.schemas import (
     DraftOut,
     DraftUpsertIn,
     HealthOut,
+    HuddleConfigOut,
+    HuddleIceServerOut,
     InviteOut,
     LoginRequest,
     MarkReadIn,
@@ -2003,3 +2015,159 @@ async def bot_post_message(
         message_kind="webhook",
     )
     return msg_out
+
+
+# ---------------------------------------------------------------------------
+# Audio Huddle ICE / STUN / TURN Config
+# ---------------------------------------------------------------------------
+
+
+@router.get("/api/huddle/config", response_model=HuddleConfigOut, tags=["huddles"])
+@router.get("/api/v1/huddle/config", response_model=HuddleConfigOut, tags=["huddles"])
+async def get_huddle_config(auth: AuthContext = Depends(get_current_auth)) -> HuddleConfigOut:
+    settings = get_settings()
+    raw_servers = settings.get_huddle_ice_servers(user_id=auth.user_id)
+    return HuddleConfigOut(
+        ice_servers=[HuddleIceServerOut(**entry) for entry in raw_servers],
+        max_participants=settings.huddle_max_participants,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Per-Channel Collaborative Canvas / Doc
+# ---------------------------------------------------------------------------
+
+
+@router.get(
+    "/api/channels/{channel_id}/canvas",
+    response_model=CanvasOut,
+    tags=["canvas"],
+)
+@router.get(
+    "/api/v1/channels/{channel_id}/canvas",
+    response_model=CanvasOut,
+    tags=["canvas"],
+)
+async def read_channel_canvas(
+    channel_id: str,
+    auth: AuthContext = Depends(get_current_auth),
+) -> CanvasOut:
+    channel = await _assert_channel_access(auth, channel_id)
+    return await get_channel_canvas(
+        workspace_id=auth.workspace_id,
+        channel_id=channel_id,
+        channel_name=channel.name,
+    )
+
+
+@router.put(
+    "/api/channels/{channel_id}/canvas",
+    response_model=CanvasOut,
+    tags=["canvas"],
+)
+@router.put(
+    "/api/v1/channels/{channel_id}/canvas",
+    response_model=CanvasOut,
+    tags=["canvas"],
+)
+async def save_channel_canvas(
+    channel_id: str,
+    payload: CanvasUpdateIn,
+    auth: AuthContext = Depends(require_permission(Permission.MESSAGE_SEND)),
+) -> CanvasOut | JSONResponse:
+    channel = await _assert_channel_access(auth, channel_id)
+    try:
+        return await update_channel_canvas(
+            workspace_id=auth.workspace_id,
+            channel_id=channel_id,
+            channel_name=channel.name,
+            user_id=auth.user_id,
+            expected_version=payload.expected_version,
+            blocks=payload.blocks,
+            room_manager=room_manager,
+        )
+    except CanvasConflictError as exc:
+        return JSONResponse(
+            status_code=status.HTTP_409_CONFLICT,
+            content={
+                "detail": exc.message,
+                "code": exc.code,
+                "canvas": exc.canvas.model_dump(mode="json"),
+            },
+        )
+
+
+@router.post(
+    "/api/channels/{channel_id}/canvas/lock",
+    response_model=CanvasOut,
+    tags=["canvas"],
+)
+@router.post(
+    "/api/v1/channels/{channel_id}/canvas/lock",
+    response_model=CanvasOut,
+    tags=["canvas"],
+)
+async def lock_channel_canvas(
+    channel_id: str,
+    payload: CanvasLockIn,
+    auth: AuthContext = Depends(require_permission(Permission.MESSAGE_SEND)),
+) -> CanvasOut | JSONResponse:
+    channel = await _assert_channel_access(auth, channel_id)
+    try:
+        return await acquire_canvas_lock(
+            workspace_id=auth.workspace_id,
+            channel_id=channel_id,
+            channel_name=channel.name,
+            user_id=auth.user_id,
+            block_id=payload.block_id,
+            ttl_seconds=payload.ttl_seconds,
+            room_manager=room_manager,
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except CanvasConflictError as exc:
+        return JSONResponse(
+            status_code=status.HTTP_409_CONFLICT,
+            content={
+                "detail": exc.message,
+                "code": exc.code,
+                "canvas": exc.canvas.model_dump(mode="json"),
+            },
+        )
+
+
+@router.delete(
+    "/api/channels/{channel_id}/canvas/lock",
+    response_model=CanvasOut,
+    tags=["canvas"],
+)
+@router.delete(
+    "/api/v1/channels/{channel_id}/canvas/lock",
+    response_model=CanvasOut,
+    tags=["canvas"],
+)
+async def unlock_channel_canvas(
+    channel_id: str,
+    block_id: str | None = Query(default=None),
+    auth: AuthContext = Depends(require_permission(Permission.MESSAGE_SEND)),
+) -> CanvasOut | JSONResponse:
+    channel = await _assert_channel_access(auth, channel_id)
+    try:
+        return await release_canvas_lock(
+            workspace_id=auth.workspace_id,
+            channel_id=channel_id,
+            channel_name=channel.name,
+            user_id=auth.user_id,
+            block_id=block_id,
+            force=auth.role in {"owner", "admin"},
+            room_manager=room_manager,
+        )
+    except CanvasConflictError as exc:
+        return JSONResponse(
+            status_code=status.HTTP_409_CONFLICT,
+            content={
+                "detail": exc.message,
+                "code": exc.code,
+                "canvas": exc.canvas.model_dump(mode="json"),
+            },
+        )

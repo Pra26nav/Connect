@@ -21,6 +21,10 @@ def presence_room_key(workspace_id: str) -> str:
     return f"presence_stream:{workspace_id}"
 
 
+def huddle_signal_room_key(workspace_id: str, channel_id: str, user_id: str) -> str:
+    return f"huddle_sig:{workspace_id}:{channel_id}:{user_id}"
+
+
 @dataclass(eq=False)
 class ConnectionSession:
     connection_id: str
@@ -70,6 +74,22 @@ class PubSubRoomManager:
         if session.workspace_id != workspace_id:
             raise ValueError("Cannot subscribe session across workspaces")
         return await self._add_to_room(session, room_key(workspace_id, channel_id))
+
+    async def subscribe_huddle_signal(
+        self, session: ConnectionSession, workspace_id: str, channel_id: str
+    ) -> str:
+        if session.workspace_id != workspace_id:
+            raise ValueError("Cannot subscribe huddle signaling across workspaces")
+        return await self._add_to_room(
+            session, huddle_signal_room_key(workspace_id, channel_id, session.user_id)
+        )
+
+    async def unsubscribe_huddle_signal(
+        self, session: ConnectionSession, workspace_id: str, channel_id: str
+    ) -> None:
+        await self._remove_from_room(
+            session, huddle_signal_room_key(workspace_id, channel_id, session.user_id)
+        )
 
     async def _add_to_room(self, session: ConnectionSession, room: str) -> str:
         async with self._lock:
@@ -142,6 +162,13 @@ class PubSubRoomManager:
     async def publish_presence(self, workspace_id: str, event: dict[str, Any]) -> None:
         await self._publish_room(presence_room_key(workspace_id), event)
 
+    async def publish_huddle_signal(
+        self, workspace_id: str, channel_id: str, target_user_id: str, event: dict[str, Any]
+    ) -> None:
+        await self._publish_room(
+            huddle_signal_room_key(workspace_id, channel_id, target_user_id), event
+        )
+
     async def _publish_room(self, room: str, event: dict[str, Any]) -> None:
         payload_bytes = orjson.dumps(event)
         redis_client = self._redis_getter()
@@ -182,13 +209,16 @@ class PubSubRoomManager:
             await self._dispatch_local(channel, text)
 
     async def _dispatch_local(self, room: str, payload_text: str) -> None:
-        # Defense-in-depth: verify expected workspace_id from room name
-        parts = room.split(":", 2)
+        # Defense-in-depth: verify expected workspace_id (and target user_id for huddle frames)
+        parts = room.split(":")
         room_workspace_id = parts[1] if len(parts) >= 2 else None
+        room_target_user_id = parts[3] if parts[0] == "huddle_sig" and len(parts) == 4 else None
 
         sessions = list(self._rooms.get(room, ()))
         for session in sessions:
             if room_workspace_id is not None and session.workspace_id != room_workspace_id:
+                continue
+            if room_target_user_id is not None and session.user_id != room_target_user_id:
                 continue
             try:
                 await session.send_text(payload_text)

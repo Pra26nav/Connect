@@ -4,6 +4,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 from connect_api.models import (
+    CanvasBlockType,
     ChannelType,
     LastMessageSummary,
     LinkUnfurl,
@@ -435,6 +436,68 @@ class ApiKeyMessageIn(BaseModel):
     client_msg_id: str | None = Field(default=None, min_length=1, max_length=128)
     thread_root_id: str | None = None
     bot_name: str | None = Field(default=None, max_length=80)
+
+
+class HuddleIceServerOut(BaseModel):
+    urls: str | list[str]
+    username: str | None = None
+    credential: str | None = None
+
+
+class HuddleConfigOut(BaseModel):
+    ice_servers: list[HuddleIceServerOut]
+    max_participants: int = 4
+
+
+class CanvasChecklistItemIn(BaseModel):
+    id: str = Field(min_length=1, max_length=64)
+    text: str = Field(max_length=500)
+    checked: bool = False
+
+
+class CanvasChecklistItemOut(BaseModel):
+    id: str
+    text: str
+    checked: bool = False
+
+
+class CanvasBlockIn(BaseModel):
+    id: str = Field(min_length=1, max_length=64)
+    type: CanvasBlockType = "markdown"
+    content: str = Field(default="", max_length=20000)
+    items: list[CanvasChecklistItemIn] = Field(default_factory=list)
+
+
+class CanvasBlockOut(BaseModel):
+    id: str
+    type: CanvasBlockType
+    content: str
+    items: list[CanvasChecklistItemOut] = Field(default_factory=list)
+    lock_owner: str | None = None
+    lock_expires_at: datetime | None = None
+    updated_by: str | None = None
+    updated_at: datetime
+
+
+class CanvasOut(BaseModel):
+    id: str
+    workspace_id: str
+    channel_id: str
+    blocks: list[CanvasBlockOut]
+    lock_owner: str | None = None
+    lock_expires_at: datetime | None = None
+    version: int
+    updated_at: datetime
+
+
+class CanvasUpdateIn(BaseModel):
+    expected_version: int = Field(ge=1)
+    blocks: list[CanvasBlockIn] = Field(max_length=100)
+
+
+class CanvasLockIn(BaseModel):
+    block_id: str | None = Field(default=None, min_length=1, max_length=64)
+    ttl_seconds: int = Field(default=30, ge=5, le=300)
 
 
 class HealthOut(BaseModel):

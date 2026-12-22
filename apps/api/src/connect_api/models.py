@@ -562,12 +562,52 @@ class WorkspaceApiKey(TenantDocument):
         ]
 
 
+CanvasBlockType = Literal["markdown", "checklist"]
+
+
+class CanvasChecklistItem(BaseModel):
+    id: str
+    text: str
+    checked: bool = False
+
+
+class CanvasBlock(BaseModel):
+    id: str
+    type: CanvasBlockType = "markdown"
+    content: str = ""
+    items: list[CanvasChecklistItem] = Field(default_factory=list)
+    lock_owner: str | None = None
+    lock_expires_at: datetime | None = None
+    updated_by: str | None = None
+    updated_at: datetime = Field(default_factory=utc_now)
+
+
+class ChannelCanvas(TenantDocument):
+    channel_id: str
+    blocks: list[CanvasBlock] = Field(default_factory=list)
+    lock_owner: str | None = None
+    lock_expires_at: datetime | None = None
+    version: int = 1
+    updated_at: datetime = Field(default_factory=utc_now)
+
+    class Settings:
+        name = "channel_canvases"
+        indexes = [
+            IndexModel(
+                [("workspace_id", ASCENDING), ("channel_id", ASCENDING)],
+                unique=True,
+                name="uniq_workspace_channel_canvas",
+            ),
+        ]
+
+
 ALL_DOCUMENTS: list[type[Document]] = [
     Workspace,
     User,
     Membership,
     Channel,
     ChannelMember,
+    ChannelCanvas,
     Message,
     MessageChunk,
     Reaction,

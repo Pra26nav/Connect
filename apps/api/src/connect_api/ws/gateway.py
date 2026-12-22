@@ -8,9 +8,16 @@ from beanie import PydanticObjectId
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from tenant_core import TenantScopedRepository
 
+from connect_api.canvas import release_user_locks_on_disconnect
 from connect_api.db import clients
 from connect_api.models import Channel, ChannelMember, Membership
 from connect_api.security import Permission, decode_access_token, has_permission
+from connect_api.ws.huddle import (
+    HuddleFullError,
+    HuddleManager,
+    HuddleNotJoinedError,
+    HuddleTargetError,
+)
 from connect_api.ws.messages import get_missed_messages, send_channel_message
 from connect_api.ws.pubsub import ConnectionSession, PubSubRoomManager, room_key
 
@@ -20,6 +27,7 @@ VALID_PRESENCE_STATUSES = frozenset({"online", "away", "offline"})
 
 ws_router = APIRouter()
 room_manager = PubSubRoomManager(redis_getter=lambda: clients.redis_client)
+huddle_manager = HuddleManager(room_manager)
 
 membership_repo = TenantScopedRepository(Membership)
 channel_repo = TenantScopedRepository(Channel)
@@ -134,20 +142,30 @@ async def _authenticate_websocket(websocket: WebSocket) -> ConnectionSession | N
 async def _verify_channel_access(
     session: ConnectionSession,
     channel_id: str,
+    *,
+    user_id: str | None = None,
 ) -> tuple[Channel | None, tuple[str, str] | None]:
     try:
         PydanticObjectId(channel_id)
     except Exception:
         return None, ("INVALID_CHANNEL_ID", "Invalid channel_id")
 
+    target_uid = user_id or session.user_id
+    membership = await membership_repo.find_one(
+        session.workspace_id,
+        {"user_id": target_uid},
+    )
+    if membership is None:
+        return None, ("FORBIDDEN", "User is not a member of this workspace")
+
     channel = await channel_repo.get_by_id(session.workspace_id, channel_id)
     if channel is None:
         return None, ("CHANNEL_NOT_FOUND", "Channel not found in workspace")
 
-    if channel.channel_type != "public" or channel.is_private or session.role == "guest":
+    if channel.channel_type != "public" or channel.is_private or membership.role == "guest":
         member = await channel_member_repo.find_one(
             session.workspace_id,
-            {"channel_id": channel_id, "user_id": session.user_id},
+            {"channel_id": channel_id, "user_id": target_uid},
         )
         if member is None:
             return None, ("CHANNEL_FORBIDDEN", "You do not have access to this channel")
@@ -284,6 +302,12 @@ async def websocket_gateway(websocket: WebSocket) -> None:
                         "last_seq": channel.last_seq,
                     }
                 )
+
+                active_huddle = await huddle_manager.get_participants(
+                    session.workspace_id, channel_id
+                )
+                if active_huddle:
+                    await huddle_manager.send_state_snapshot(session, channel_id)
 
                 last_seq = frame.get("last_seq")
                 if isinstance(last_seq, int) and not isinstance(last_seq, bool) and last_seq >= 0:
@@ -463,6 +487,222 @@ async def websocket_gateway(websocket: WebSocket) -> None:
                         },
                     )
 
+            elif frame_type == "huddle.join":
+                channel_id = frame.get("channel_id")
+                if not isinstance(channel_id, str) or not channel_id:
+                    await session.send_json(
+                        {
+                            "type": "ws.error",
+                            "code": "INVALID_CHANNEL_ID",
+                            "message": "channel_id is required",
+                        }
+                    )
+                    continue
+
+                _, err = await _verify_channel_access(session, channel_id)
+                if err is not None:
+                    code, msg = err
+                    await session.send_json(
+                        {
+                            "type": "ws.error",
+                            "code": code,
+                            "message": msg,
+                            "channel_id": channel_id,
+                        }
+                    )
+                    continue
+
+                muted = bool(frame.get("muted", False))
+                try:
+                    await huddle_manager.join(session, channel_id, muted=muted)
+                except HuddleFullError as exc:
+                    await session.send_json(
+                        {
+                            "type": "ws.error",
+                            "code": "HUDDLE_FULL",
+                            "message": str(exc),
+                            "channel_id": channel_id,
+                        }
+                    )
+
+            elif frame_type == "huddle.leave":
+                channel_id = frame.get("channel_id")
+                if not isinstance(channel_id, str) or not channel_id:
+                    await session.send_json(
+                        {
+                            "type": "ws.error",
+                            "code": "INVALID_CHANNEL_ID",
+                            "message": "channel_id is required",
+                        }
+                    )
+                    continue
+
+                _, err = await _verify_channel_access(session, channel_id)
+                if err is not None:
+                    code, msg = err
+                    await session.send_json(
+                        {
+                            "type": "ws.error",
+                            "code": code,
+                            "message": msg,
+                            "channel_id": channel_id,
+                        }
+                    )
+                    continue
+
+                await huddle_manager.leave(session, channel_id)
+
+            elif frame_type == "huddle.state":
+                channel_id = frame.get("channel_id")
+                if not isinstance(channel_id, str) or not channel_id:
+                    await session.send_json(
+                        {
+                            "type": "ws.error",
+                            "code": "INVALID_CHANNEL_ID",
+                            "message": "channel_id is required",
+                        }
+                    )
+                    continue
+
+                _, err = await _verify_channel_access(session, channel_id)
+                if err is not None:
+                    code, msg = err
+                    await session.send_json(
+                        {
+                            "type": "ws.error",
+                            "code": code,
+                            "message": msg,
+                            "channel_id": channel_id,
+                        }
+                    )
+                    continue
+
+                muted_val = frame.get("muted") if isinstance(frame.get("muted"), bool) else None
+                speaking_val = (
+                    frame.get("speaking") if isinstance(frame.get("speaking"), bool) else None
+                )
+                if muted_val is None and speaking_val is None:
+                    await huddle_manager.send_state_snapshot(session, channel_id)
+                else:
+                    try:
+                        await huddle_manager.update_state(
+                            session, channel_id, muted=muted_val, speaking=speaking_val
+                        )
+                    except HuddleNotJoinedError as exc:
+                        await session.send_json(
+                            {
+                                "type": "ws.error",
+                                "code": "HUDDLE_NOT_JOINED",
+                                "message": str(exc),
+                                "channel_id": channel_id,
+                            }
+                        )
+
+            elif frame_type in {"huddle.offer", "huddle.answer", "huddle.ice"}:
+                channel_id = frame.get("channel_id")
+                target_user_id = frame.get("target_user_id")
+                if not isinstance(channel_id, str) or not channel_id:
+                    await session.send_json(
+                        {
+                            "type": "ws.error",
+                            "code": "INVALID_CHANNEL_ID",
+                            "message": "channel_id is required",
+                        }
+                    )
+                    continue
+                if not isinstance(target_user_id, str) or not target_user_id:
+                    await session.send_json(
+                        {
+                            "type": "ws.error",
+                            "code": "INVALID_HUDDLE_TARGET",
+                            "message": "target_user_id is required",
+                            "channel_id": channel_id,
+                        }
+                    )
+                    continue
+
+                _, err = await _verify_channel_access(session, channel_id)
+                if err is not None:
+                    code, msg = err
+                    await session.send_json(
+                        {
+                            "type": "ws.error",
+                            "code": code,
+                            "message": msg,
+                            "channel_id": channel_id,
+                        }
+                    )
+                    continue
+
+                _, target_err = await _verify_channel_access(
+                    session, channel_id, user_id=target_user_id
+                )
+                if target_err is not None:
+                    _, msg = target_err
+                    await session.send_json(
+                        {
+                            "type": "ws.error",
+                            "code": "HUDDLE_TARGET_FORBIDDEN",
+                            "message": msg,
+                            "channel_id": channel_id,
+                        }
+                    )
+                    continue
+
+                if frame_type in {"huddle.offer", "huddle.answer"}:
+                    sdp = frame.get("sdp")
+                    if not isinstance(sdp, dict):
+                        await session.send_json(
+                            {
+                                "type": "ws.error",
+                                "code": "INVALID_SDP",
+                                "message": "sdp object is required",
+                                "channel_id": channel_id,
+                            }
+                        )
+                        continue
+                    relay_payload: dict[str, object] = {"sdp": sdp}
+                else:
+                    candidate = frame.get("candidate")
+                    if not isinstance(candidate, dict):
+                        await session.send_json(
+                            {
+                                "type": "ws.error",
+                                "code": "INVALID_ICE_CANDIDATE",
+                                "message": "candidate object is required",
+                                "channel_id": channel_id,
+                            }
+                        )
+                        continue
+                    relay_payload = {"candidate": candidate}
+
+                try:
+                    await huddle_manager.relay_signal(
+                        session,
+                        channel_id,
+                        target_user_id,
+                        frame_type,
+                        relay_payload,
+                    )
+                except HuddleNotJoinedError as exc:
+                    await session.send_json(
+                        {
+                            "type": "ws.error",
+                            "code": "HUDDLE_NOT_JOINED",
+                            "message": str(exc),
+                            "channel_id": channel_id,
+                        }
+                    )
+                except HuddleTargetError as exc:
+                    await session.send_json(
+                        {
+                            "type": "ws.error",
+                            "code": "HUDDLE_TARGET_NOT_IN_ROOM",
+                            "message": str(exc),
+                            "channel_id": channel_id,
+                        }
+                    )
+
             else:
                 await session.send_json(
                     {
@@ -474,6 +714,10 @@ async def websocket_gateway(websocket: WebSocket) -> None:
     except WebSocketDisconnect:
         pass
     finally:
+        await huddle_manager.handle_disconnect(session)
         await room_manager.disconnect(session)
         if not room_manager.has_user_session(session.workspace_id, session.user_id):
             await _set_presence(session.workspace_id, session.user_id, "offline")
+            await release_user_locks_on_disconnect(
+                session.workspace_id, session.user_id, room_manager
+            )

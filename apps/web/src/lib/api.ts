@@ -13,6 +13,7 @@ import type {
   CursorPageResponse,
   DraftDTO,
   DraftUpsertRequest,
+  HuddleConfigResponse,
   InviteDTO,
   LoginRequest,
   MeResponse,
@@ -575,5 +576,11 @@ export const apiClient = {
       workspaceSlug,
       accessToken,
       init: { method: "DELETE" },
+    }),
+
+  getHuddleConfig: (workspaceSlug: string, accessToken: string) =>
+    request<HuddleConfigResponse>("/api/v1/huddle/config", {
+      workspaceSlug,
+      accessToken,
     }),
 };

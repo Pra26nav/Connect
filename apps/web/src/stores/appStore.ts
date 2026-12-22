@@ -1,5 +1,11 @@
 import { create } from "zustand";
-import type { PresenceStatus, UserDTO, WorkspaceMemberDTO } from "@connect/shared-types";
+import type {
+  HuddleIceServerDTO,
+  HuddleParticipantDTO,
+  PresenceStatus,
+  UserDTO,
+  WorkspaceMemberDTO,
+} from "@connect/shared-types";
 
 export type ThemeMode = "system" | "light" | "dark";
 export type WSStatus = "connecting" | "connected" | "reconnecting" | "disconnected";
@@ -39,6 +45,15 @@ interface AppState {
   alertAnnouncement: string;
   theme: ThemeMode;
 
+  huddleByChannel: Record<string, HuddleParticipantDTO[]>;
+  activeHuddleChannelId: string | null;
+  huddleMuted: boolean;
+  huddleListenOnly: boolean;
+  huddleSpeakingByUser: Record<string, boolean>;
+  huddleIceServers: HuddleIceServerDTO[];
+  huddleMaxParticipants: number;
+  huddleError: string | null;
+
   setSession: (session: {
     accessToken: string;
     workspaceSlug: string;
@@ -62,6 +77,18 @@ interface AppState {
   announce: (message: string) => void;
   announceAlert: (message: string) => void;
   setTheme: (theme: ThemeMode) => void;
+  setHuddleState: (
+    channelId: string,
+    participants: HuddleParticipantDTO[],
+    maxParticipants?: number,
+    iceServers?: HuddleIceServerDTO[]
+  ) => void;
+  setActiveHuddleChannelId: (channelId: string | null) => void;
+  setHuddleMuted: (muted: boolean) => void;
+  setHuddleListenOnly: (listenOnly: boolean) => void;
+  setHuddleSpeaking: (userId: string, speaking: boolean) => void;
+  setHuddleError: (error: string | null) => void;
+  resetHuddleState: () => void;
 }
 
 export const useAppStore = create<AppState>((set) => ({
@@ -84,6 +111,15 @@ export const useAppStore = create<AppState>((set) => ({
   alertAnnouncement: "",
   theme: readInitialTheme(),
 
+  huddleByChannel: {},
+  activeHuddleChannelId: null,
+  huddleMuted: false,
+  huddleListenOnly: false,
+  huddleSpeakingByUser: {},
+  huddleIceServers: [],
+  huddleMaxParticipants: 4,
+  huddleError: null,
+
   setSession: ({ accessToken, workspaceSlug, workspaceId, user, membership }) => {
     if (typeof window !== "undefined") {
       window.localStorage.setItem(SLUG_STORAGE_KEY, workspaceSlug);
@@ -96,6 +132,13 @@ export const useAppStore = create<AppState>((set) => ({
       currentMembership: membership,
       activeChannelId: null,
       activeThreadRootId: null,
+      huddleByChannel: {},
+      activeHuddleChannelId: null,
+      huddleMuted: false,
+      huddleListenOnly: false,
+      huddleSpeakingByUser: {},
+      huddleIceServers: [],
+      huddleError: null,
     });
   },
 
@@ -110,6 +153,13 @@ export const useAppStore = create<AppState>((set) => ({
       typingByChannel: {},
       presenceByUser: {},
       editingMessageId: null,
+      huddleByChannel: {},
+      activeHuddleChannelId: null,
+      huddleMuted: false,
+      huddleListenOnly: false,
+      huddleSpeakingByUser: {},
+      huddleIceServers: [],
+      huddleError: null,
     }),
 
   setWorkspaceSlug: (workspaceSlug) => {
@@ -183,4 +233,39 @@ export const useAppStore = create<AppState>((set) => ({
     }
     set({ theme });
   },
+
+  setHuddleState: (channelId, participants, maxParticipants, iceServers) =>
+    set((state) => ({
+      huddleByChannel: {
+        ...state.huddleByChannel,
+        [channelId]: participants,
+      },
+      ...(maxParticipants !== undefined ? { huddleMaxParticipants: maxParticipants } : {}),
+      ...(iceServers !== undefined ? { huddleIceServers: iceServers } : {}),
+    })),
+
+  setActiveHuddleChannelId: (activeHuddleChannelId) => set({ activeHuddleChannelId }),
+
+  setHuddleMuted: (huddleMuted) => set({ huddleMuted }),
+
+  setHuddleListenOnly: (huddleListenOnly) => set({ huddleListenOnly }),
+
+  setHuddleSpeaking: (userId, speaking) =>
+    set((state) => ({
+      huddleSpeakingByUser: {
+        ...state.huddleSpeakingByUser,
+        [userId]: speaking,
+      },
+    })),
+
+  setHuddleError: (huddleError) => set({ huddleError }),
+
+  resetHuddleState: () =>
+    set({
+      activeHuddleChannelId: null,
+      huddleMuted: false,
+      huddleListenOnly: false,
+      huddleSpeakingByUser: {},
+      huddleError: null,
+    }),
 }));

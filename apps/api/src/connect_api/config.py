@@ -1,4 +1,9 @@
+import base64
+import hashlib
+import hmac
+import time
 from functools import lru_cache
+from typing import Any
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -46,6 +51,15 @@ class Settings(BaseSettings):
     # Bot / Slash commands
     giphy_api_key: str | None = None
 
+    # Audio Huddles & WebRTC ICE/STUN/TURN
+    huddle_max_participants: int = 4
+    stun_urls: str = "stun:stun.l.google.com:19302"
+    turn_urls: str = ""
+    turn_username: str = ""
+    turn_credential: str = ""
+    turn_shared_secret: str = ""
+    turn_credential_ttl_seconds: int = 3600
+
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
 
     # Auth & JWT
@@ -65,6 +79,35 @@ class Settings(BaseSettings):
     @property
     def tenant_base_domain_tuple(self) -> tuple[str, ...]:
         return tuple(d.strip().lower() for d in self.tenant_base_domains.split(",") if d.strip())
+
+    def get_huddle_ice_servers(self, user_id: str | None = None) -> list[dict[str, Any]]:
+        servers: list[dict[str, Any]] = []
+        stun_list = [u.strip() for u in self.stun_urls.split(",") if u.strip()]
+        if stun_list:
+            servers.append({"urls": stun_list[0] if len(stun_list) == 1 else stun_list})
+
+        turn_list = [u.strip() for u in self.turn_urls.split(",") if u.strip()]
+        if turn_list:
+            turn_entry: dict[str, Any] = {
+                "urls": turn_list[0] if len(turn_list) == 1 else turn_list
+            }
+            if self.turn_shared_secret:
+                expiry = int(time.time()) + self.turn_credential_ttl_seconds
+                ephemeral_user = f"{expiry}:{user_id or 'participant'}"
+                digest = hmac.new(
+                    self.turn_shared_secret.encode("utf-8"),
+                    ephemeral_user.encode("utf-8"),
+                    hashlib.sha1,
+                ).digest()
+                turn_entry["username"] = ephemeral_user
+                turn_entry["credential"] = base64.b64encode(digest).decode("ascii")
+            else:
+                if self.turn_username:
+                    turn_entry["username"] = self.turn_username
+                if self.turn_credential:
+                    turn_entry["credential"] = self.turn_credential
+            servers.append(turn_entry)
+        return servers
 
 
 @lru_cache

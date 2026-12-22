@@ -154,8 +154,10 @@ export function Sidebar({
             </button>
           </div>
         ) : (
-          <div role="listbox" aria-labelledby="channels-heading">
-            {regularChannels.map((ch, idx) => renderChannelButton(ch, idx))}
+          <>
+            <div role="listbox" aria-labelledby="channels-heading">
+              {regularChannels.map((ch, idx) => renderChannelButton(ch, idx))}
+            </div>
 
             <div className="sidebar-section-header dm-header">
               <span className="sidebar-label" id="dms-heading">
@@ -163,9 +165,11 @@ export function Sidebar({
               </span>
             </div>
             {dmChannels.length > 0 ? (
-              dmChannels.map((ch, idx) =>
-                renderChannelButton(ch, regularChannels.length + idx)
-              )
+              <div role="listbox" aria-labelledby="dms-heading">
+                {dmChannels.map((ch, idx) =>
+                  renderChannelButton(ch, regularChannels.length + idx)
+                )}
+              </div>
             ) : (
               <div className="sidebar-dm-members">
                 {members.slice(0, 6).map((m) => {
@@ -186,7 +190,7 @@ export function Sidebar({
                 })}
               </div>
             )}
-          </div>
+          </>
         )}
       </div>
     </aside>
